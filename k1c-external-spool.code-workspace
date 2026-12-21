@@ -1,0 +1,15 @@
+{
+  "folders": [
+    {
+      "name": "ESP32-C3 External Spool RFID",
+      "path": "ESP32_C3_External_Spool_RFID"
+    },
+    {
+      "name": "FLY-LLL Plus (lll-buffed)",
+      "path": "lll-buffed"
+    }
+  ],
+  "settings": {
+    "platformio-ide.autoOpenPlatformIOIniFile": false
+  }
+}
