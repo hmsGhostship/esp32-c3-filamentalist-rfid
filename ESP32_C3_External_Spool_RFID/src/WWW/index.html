@@ -1252,6 +1252,10 @@
     window.addEventListener("DOMContentLoaded", function () {
       loadDb();
       initConfig();
+      const openParam = new URLSearchParams(window.location.search).get("open");
+      if (openParam === "config" && typeof openConf === "function") setTimeout(openConf, 150);
+      else if (openParam === "lll" && typeof openLllModal === "function") setTimeout(openLllModal, 150);
+      else if (openParam === "db" && typeof dialogd !== "undefined" && dialogd.showModal) setTimeout(() => dialogd.showModal(), 150);
       setTimeout(function () {
         setInterval(pollMode, 1000);
       }, 2000);
