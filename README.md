@@ -10,6 +10,10 @@ Multi-root PlatformIO workspace combining the **ESP32-C3 SuperMini RFID / UART C
 - `Filamentalist_Classic_Rewinder/` – 3D-printable hardware & modified mechanical parts based on the Filamentalist Classic Rewinder (adapted for RFID reader & FLY-LLL Plus mounting)
 - `ExtSpool-RFID-Bridge_PCB_V2/` – KiCad PCB design files (schematics, layout, and production files) for the ESP32-C3 RFID & UART bridge board
 
+## Setup & User Guide
+
+For step-by-step instructions on first-time Wi-Fi setup (`K1C_EXT_RFID`), daily RFID scanning, and wireless FLY-LLL Plus buffer configuration, see the **[External Spool Scanner & Buffer User Guide](ESP32_C3_External_Spool_RFID/Readme.md)**.
+
 ## Web UI Deep-Links (Companion Dashboard Integration)
 
 - `/` – Main RFID & Spoolman view
