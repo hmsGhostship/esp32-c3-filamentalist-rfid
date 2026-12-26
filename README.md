@@ -32,7 +32,7 @@ The mechanical rewinder parts in this folder are derived from the **[Filamentali
 - Adapted/added mounting points for the ESP32-C3 RFID reader module
 - Adjusted clearances/brackets to integrate with the FLY-LLL Plus filament buffer
 
-Both the modified STL files and the editable CAD source files (`.step` / `.f3d`) are included in this directory in compliance with GPLv3.
+Both the modified STL files and the editable CAD source files (`LeftSupport_mod.stl` / `LeftSupport_mod.FCStd.step`) are included in this directory in compliance with GPLv3.
 
 
 ## License
