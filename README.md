@@ -16,6 +16,8 @@ For step-by-step instructions on first-time Wi-Fi setup (`K1C_EXT_RFID`), daily 
 
 ## Web UI Deep-Links (Companion Dashboard Integration)
 
+These endpoints connect directly to the **[Proxmox Klipper Companion Dashboard](https://github.com/hmsGhostship/proxmox-klipper-companion)** for live spool status and 1-click configuration:
+
 - `/` – Main RFID & Spoolman view
 - `/?open=config` – Wi-Fi, Printer & Spoolman setup modal
 - `/?open=lll` – FLY-LLL Plus configurator & DFU update modal
