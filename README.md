@@ -34,7 +34,7 @@ Custom KiCad PCB connecting the ESP32-C3 SuperMini, the NFC/RFID reader module, 
 | `GND` | RFID Reader & FLY-LLL Plus | Common Ground | Shared ground reference |
 | `GPIO 4` | RFID Reader (e.g. PN532 / RC522) | `SDA` / `MOSI` | I2C or SPI data line |
 | `GPIO 5` | RFID Reader (e.g. PN532 / RC522) | `SCL` / `SCK` | I2C or SPI clock line |
-| `GPIO 3` | FLY-LLL Plus | `PA4 (Trigger) | LLL_PRESENCE_PIN |
+| `GPIO 3` | FLY-LLL Plus | `PA4` (Trigger) | LLL_PRESENCE_PIN |
 | `GPIO 1` (TX) | FLY-LLL Plus | `RX` (UART) | Serial communication to buffer |
 | `GPIO 0` (RX) | FLY-LLL Plus | `TX` (UART) | Serial communication from buffer |
 
