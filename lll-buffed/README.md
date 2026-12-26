@@ -67,6 +67,12 @@ In addition to the original firmware, this firmware implements the following add
 
 ### Installation
 
+> **Browser-Based Configurator & Flasher (`configurator.html`):**
+> You can open **[`configurator.html`](https://github.com/hmsGhostship/esp32-c3-filamentalist-rfid/blob/main/lll-buffed/configurator.htm) ** locally in Chrome or Edge (`file:///...`) to configure parameters over USB-C (Web Serial) or flash `firmware.bin` directly via **WebDFU**—even for the initial flash (hold the `BOOT` button on the PCB while plugging in USB-C; Windows requires the WinUSB driver via Zadig for `STM32 BOOTLOADER`).
+> 
+> **Important:** Always disconnect the 4-pin 24V printer cable before connecting the FLY-LLL Plus via USB-C. Once the custom firmware is installed, future `.bin` updates and tweaks can also be done wirelessly via the **ESP32-C3 Web UI (`/?open=lll`)** without opening the case.
+
+
 > **Initial Flash vs. Future Updates:**
 > - **First-time installation:** Because the stock Mellow firmware does not support remote bootloader triggers, you must flash this custom firmware **once via USB** with the top cover removed (using the `B` and `R` buttons below).
 > - **Subsequent updates:** Once installed, you no longer need to open the case—future `.bin` updates can be flashed wirelessly via the **ESP32-C3 Web UI (`/?open=lll`)** or directly over a serial connection (e.g., via a browser-based Web Serial configurator / `stm32flash`).
