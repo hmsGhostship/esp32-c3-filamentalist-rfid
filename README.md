@@ -8,6 +8,7 @@ Multi-root PlatformIO workspace combining the **ESP32-C3 SuperMini RFID / UART C
 - `lll-buffed/` – STM32F072 firmware for the FLY-LLL Plus buffer with UART command interface
 - `k1c-external-spool.code-workspace` – VS Code multi-root workspace for both PlatformIO projects
 - `Filamentalist_Classic_Rewinder/` – 3D-printable hardware & modified mechanical parts based on the Filamentalist Classic Rewinder (adapted for RFID reader & FLY-LLL Plus mounting)
+- `ExtSpool-RFID-Bridge_PCB_V2/` – KiCad PCB design files (schematics, layout, and production files) for the ESP32-C3 RFID & UART bridge board
 
 ## Web UI Deep-Links (Companion Dashboard Integration)
 
@@ -20,6 +21,9 @@ Multi-root PlatformIO workspace combining the **ESP32-C3 SuperMini RFID / UART C
 
 
 ## Hardware Credits & Modifications
+
+### Custom Bridge PCB (`ExtSpool-RFID-Bridge_PCB_V2/`)
+Custom KiCad PCB connecting the ESP32-C3 SuperMini, the NFC/RFID reader module, and the UART interface to the FLY-LLL Plus buffer. The directory includes the editable KiCad project files (`.kicad_pro`, `.kicad_sch`, `.kicad_pcb`).
 
 ### Filamentalist Classic Rewinder (`Filamentalist_Classic_Rewinder/`)
 The mechanical rewinder parts in this folder are derived from the **[Filamentalist Classic Rewinder](https://github.com/Carrot-collective/Filamentalist_Rewinder)**, originally created by **SkiBikePrint** and the **Carrot Collective** (Enraged Rabbit Community), licensed under the **GNU General Public License v3.0 (GPLv3)**.
