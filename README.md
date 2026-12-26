@@ -25,6 +25,18 @@ Multi-root PlatformIO workspace combining the **ESP32-C3 SuperMini RFID / UART C
 ### Custom Bridge PCB (`ExtSpool-RFID-Bridge_PCB_V2/`)
 Custom KiCad PCB connecting the ESP32-C3 SuperMini, the NFC/RFID reader module, and the UART interface to the FLY-LLL Plus buffer. The directory includes the editable KiCad project files (`.kicad_pro`, `.kicad_sch`, `.kicad_pcb`).
 
+#### Pinout & Wiring Overview
+
+| ESP32-C3 SuperMini | Connected Module | Pin / Function | Notes |
+| :--- | :--- | :--- | :--- |
+| `5V` / `3V3` | RFID Reader & FLY-LLL Plus | Power Supply | Check voltage levels (3.3V logic) |
+| `GND` | RFID Reader & FLY-LLL Plus | Common Ground | Shared ground reference |
+| `GPIO 4` | RFID Reader (e.g. PN532 / RC522) | `SDA` / `MOSI` | I2C or SPI data line |
+| `GPIO 5` | RFID Reader (e.g. PN532 / RC522) | `SCL` / `SCK` | I2C or SPI clock line |
+| `GPIO 3` | FLY-LLL Plus | `PA4` |  |
+| `GPIO 1` | FLY-LLL Plus | `PB11`|  |
+| `GPIO 0` | FLY-LLL Plus | `PB10`|  |
+
 ### Filamentalist Classic Rewinder (`Filamentalist_Classic_Rewinder/`)
 The mechanical rewinder parts in this folder are derived from the **[Filamentalist Classic Rewinder](https://github.com/Carrot-collective/Filamentalist_Rewinder)**, originally created by **SkiBikePrint** and the **Carrot Collective** (Enraged Rabbit Community), licensed under the **GNU General Public License v3.0 (GPLv3)**.
 
