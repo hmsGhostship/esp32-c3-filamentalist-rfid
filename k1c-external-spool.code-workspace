@@ -7,9 +7,14 @@
     {
       "name": "FLY-LLL Plus (lll-buffed)",
       "path": "lll-buffed"
+    },
+	{
+      "name": "FLY-LLL Plus (Bootloade)",
+      "path": "FLY-LLL-Bootloader"
     }
   ],
   "settings": {
-    "platformio-ide.autoOpenPlatformIOIniFile": false
+    "platformio-ide.autoOpenPlatformIOIniFile": false,
+    "stm32cube-ide-clangd.path": "cube"
   }
 }

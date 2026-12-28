@@ -89,7 +89,8 @@ public:
     MoveCommand,
     Hold,
     Manual,
-    Emptying
+    Emptying,
+    RetractAssist
   };
 
 private:
@@ -248,6 +249,9 @@ public:
       break;
     case Mode::Manual:
       break;
+    case Mode::RetractAssist:
+      handleRetractAssist();
+      break;
     }
 
     updateHoldTimeout();
@@ -388,6 +392,11 @@ private:
     } else if (startsWith(cmd, "dfu", nullptr)) {
       hw.writeLineF("mode=dfu");
       HW::rebootDFU();
+    } else if (strcmp(cmd, "retract_assist") == 0 || strcmp(cmd, "ra") == 0) {
+      if (!hw.filamentPresent())
+        return;
+      setMode(Mode::RetractAssist);
+      setMotor(Motor::Hold);
     }
     updateStatus();
   }
@@ -648,7 +657,6 @@ private:
       if (lastFilament) {
         setMode(Mode::Emptying);
       } else {
-        // Stay in Hold until user confirms Forward feed after inserting new spool
         setMode(Mode::Hold);
         setMotor(Motor::Off);
         timedOut = false;
@@ -656,29 +664,61 @@ private:
       return;
     }
 
+    const uint32_t now = hw.timeMs();
+    const bool opt1 = hw.optical1();
+    const bool opt2 = hw.optical2();
+    const bool opt3 = hw.optical3();
     bool move = false;
-    if (hw.optical1()) {
-      setMotor(Motor::Push);
-      moveStart = hw.timeMs();
-      move = true;
-    } else if (hw.optical3()) {
+
+    static uint32_t retractMinUntil = 0;
+    static uint32_t pushLockoutUntil = 0;
+
+    if (opt3) {
+      // Kurz und sauber entlasten (nicht über opt2 hinausschießen)
+      retractMinUntil = now + 120;
+      pushLockoutUntil = now + 450;
       setMotor(Motor::Retract);
-      moveStart = hw.timeMs();
+      moveStart = now;
       move = true;
-    } else if (hw.optical2()) {
-      if (motor != Motor::Off) {
-        setMotor(Motor::Hold);
-      }
+    } else if (now < retractMinUntil) {
+      setMotor(Motor::Retract);
+      move = true;
+    } else if (opt2) {
+      setMotor(Motor::Hold);
+      timedOut = false;
+    } else if (opt1 && now >= pushLockoutUntil) {
+      // Nach einem Retract kurz warten, damit er nicht sofort wieder gegen opt3 schlägt
+      setMotor(Motor::Push);
+      moveStart = now;
+      move = true;
+    } else if (motor == Motor::Retract) {
+      move = true;
     }
 
     if (motor == Motor::Push || motor == Motor::Retract) {
-      if (!move && hw.timeMs() - moveStart >= timeoutMs) {
+      if (!move && now - moveStart >= timeoutMs) {
         timedOut = true;
         setMode(Mode::Hold);
         setMotor(Motor::Hold);
       }
     } else {
       timedOut = false;
+    }
+  }
+
+  void handleRetractAssist() {
+    if (!hw.filamentPresent()) {
+      setMode(Mode::Hold);
+      setMotor(Motor::Off);
+      return;
+    }
+    if (hw.optical3()) {
+      setMotor(Motor::Retract);
+      moveStart = hw.timeMs();
+    } else if (hw.optical2()) {
+      if (motor != Motor::Off) {
+        setMotor(Motor::Hold);
+      }
     }
   }
 
@@ -799,6 +839,9 @@ private:
         break;
       case Mode::Emptying:
         modeStr = "emptying";
+        break;
+      case Mode::RetractAssist:
+        modeStr = "retract_assist";
         break;
       }
       hw.writeLineF("mode=%s", modeStr);

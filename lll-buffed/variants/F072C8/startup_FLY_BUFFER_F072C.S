@@ -48,14 +48,14 @@ defined in linker script */
   .weak Reset_Handler
   .type Reset_Handler, %function
 Reset_Handler:
-/* begin check for DFU flag */
+/* begin check for DFU flag
   ldr r0, =0x20000000 // Start of SRAM
   ldr r1, =0xB007DF01 // DFU flag value
   ldr r2, [r0, #0]    // Load the value at the start of SRAM
   str r0, [r0, #0]    // Clear the DFU flag by writing 0 back to the start of SRAM
   cmp r2, r1          // Compare the loaded value with the DFU flag value
   beq Run_DFU         // If the values are equal, branch to the DFU loader code
-/* end check for DFU flag */
+end check for DFU flag */
 
   ldr   r0, =_estack
   mov   sp, r0          /* set stack pointer */

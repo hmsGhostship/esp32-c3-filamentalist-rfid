@@ -12,7 +12,7 @@
     svg:hover { fill: #1976D2; }
     body { font-family: arial, sans-serif; background-color: #E0E0E0; margin: 0; }
     label { color: #000000; font-size: 18px; font-weight: bold; }
-    .main { padding: 0; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background-color: #E0E0E0; font-size: 16px; font-weight: bold; color: #000000; }
+    .main { padding: 0; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background-color: #E0E0E0; font-size: 16px; font-weight: bold; color: #000000; overflow-y: auto; }
     input[type="color"] { border: 1px solid #000000; background-color: #ffffff; width: 140px; height: 40px; margin: 10px; cursor: pointer; }
     table { border-collapse: collapse; }
     select { height: 40px; width: 140px; padding: 10px; font-size: 16px; margin: 10px; cursor: pointer; }
@@ -801,7 +801,7 @@
         const validInDb = isDbIdInPrinterDb(it.crealityDbId);
         const statusHint = validInDb
           ? (" [ID:" + it.crealityDbId + "]")
-          : (it.crealityDbId ? (" [ID:" + it.crealityDbId + " missing in Printer DB!]") : " [No DB ID – add to Printer DB first!]");
+          : (it.crealityDbId ? (" [ID:" + it.crealityDbId + " missing in Material DB!]") : " [No DB ID – add to Material DB first!]");
         const label = "#" + it.id + " " + it.vendor + " - " + it.filamentName + " (" + it.material + ") #" + it.colorHex + " (" + Math.round(it.remainingWeight) + "g)" + statusHint;
         if (!q || label.toLowerCase().includes(q)) {
           const row = document.createElement("div");
@@ -811,7 +811,7 @@
           } else {
             row.style.opacity = "0.45";
             row.style.cursor = "not-allowed";
-            row.title = "Please add this filament to the Material Editor (Printer DB) first and synchronize with Spoolman.";
+            row.title = "Please add this filament to the Material Editor (Material DB) first and synchronize with Spoolman.";
           }
           const sw = document.createElement("div"); sw.className = "sm-swatch"; sw.style.backgroundColor = "#" + it.colorHex;
           const txt = document.createElement("div"); txt.innerText = label;
@@ -824,7 +824,7 @@
     function applySpoolman(idx) {
       const sp = smSpools[idx]; if (!sp) return;
       if (!isDbIdInPrinterDb(sp.crealityDbId)) {
-        document.getElementById("smStatus").innerHTML = "<span class=\"errormsg\">Not possible: Filament ID missing in Printer DB. Please add it in the Material Editor first!</span>";
+        document.getElementById("smStatus").innerHTML = "<span class=\"errormsg\">Not possible: Filament ID missing in Material DB. Please add it in the Material Editor first!</span>";
         return;
       }
       const brandSel = document.getElementById("materialBrand");
@@ -911,7 +911,7 @@
       html += "<tr><th colspan=\"2\"><b>K2 RFID Handheld - Info &amp; Help</b></th></tr>";
       html += "<tr><td><b>Firmware:</b></td><td>v2.1.0 (ESP32-2432S032N)</td></tr>";
       html += "<tr><td><b>Material DB:</b></td><td>" + (dbVersion ? "v" + dbVersion : "Loading...") + "</td></tr>";
-      html += "<tr><td><b>Printer Host:</b></td><td>" + (prHost || "Not configured") + "</td></tr>";
+      html += "<tr><td><b>Material DB Host:</b></td><td>" + (prHost || "Not configured") + "</td></tr>";
       html += "<tr><td><b>Spoolman:</b></td><td>" + (smHost || "Not configured") + "</td></tr>";
       html += "<tr><th colspan=\"2\"><b>Quick Guide</b></th></tr>";
       html += "<tr><td colspan=\"2\" style=\"font-weight:normal; font-size:14px; line-height:1.5;\">";
@@ -958,7 +958,7 @@
       const hasSpoolman = document.getElementById("spoolman_host").value.trim().length > 0;
       const pBtn = document.getElementById("pupload");
       pBtn.style.display = hasPrinter ? "block" : "none";
-      pBtn.value = hasSpoolman ? "Update From Printer (+ Spoolman)" : "Update From Printer";
+      pBtn.value = hasSpoolman ? "Update From Material DB (+ Spoolman)" : "Update From Material DB";
       document.getElementById("supload").style.display = hasSpoolman ? "block" : "none";
       document.getElementById("dupload").style.display = "none";
       document.getElementById("rbupload").style.display = "block";
@@ -1139,7 +1139,7 @@
         document.getElementById("pupload").style.display = "none";
         document.getElementById("supload").style.display = "none";
         document.getElementById("rbupload").style.display = "none";
-        document.getElementById("dstatus").innerHTML = "<div id='loader'></div><br>Merging Printer & Spoolman DB...";
+        document.getElementById("dstatus").innerHTML = "<div id='loader'></div><br>Merging Material DB & Spoolman DB...";
 
         const merged = await mergeSpoolmanIntoDbString(res);
         pushIdMapToEsp(merged.json);
@@ -1149,7 +1149,7 @@
           if (this.readyState === XMLHttpRequest.DONE) {
             if (this.status === 200) {
               localStorage.removeItem("lastSyncedDbSig");
-              console.log("DB Merge Details:", merged); document.getElementById("dstatus").innerHTML = "Printer DB updated (" + merged.total + " items: +" + merged.added + " new, " + merged.updated + " updated)!";
+              console.log("DB Merge Details:", merged); document.getElementById("dstatus").innerHTML = "Material DB updated (" + merged.total + " items: +" + merged.added + " new, " + merged.updated + " updated)!";
               setTimeout(redirect, 4000);
             } else {
               document.getElementById("pupload").style.display = "block";
@@ -1166,7 +1166,7 @@
           xhr.send(formData);
         });
       } else {
-        document.getElementById("dstatus").innerHTML = "<font color='#df3840'>Error downloading file from printer</font>";
+        document.getElementById("dstatus").innerHTML = "<font color='#df3840'>Error downloading file from Material DB</font>";
       }
     };
 
@@ -1193,7 +1193,7 @@
           loadVendors();
           loadCache();
           pushIdMapToEsp(merged.json);
-          document.getElementById("message").innerHTML = "<label class=\"msg\" style=\"color:#2E7D32;\">Printer + Spoolman DB synced (v" + newVer + ", +" + merged.added + ")</label>";
+          document.getElementById("message").innerHTML = "<label class=\"msg\" style=\"color:#2E7D32;\">Material DB + Spoolman synced (v" + newVer + ", +" + merged.added + ")</label>";
           setTimeout(() => { document.getElementById("message").innerHTML = "<label class=\"msg\">&nbsp;</label>"; }, 4000);
         }
       } catch (e) {}
@@ -1391,10 +1391,10 @@
       </div>
     </center>
   </dialog>
-   <dialog id="cDialog">
+<dialog id="cDialog">
     <center>
       <div class="main">
-        <table>
+        <table style="width:100%; max-width:480px; table-layout:fixed; margin:0 auto;">
           <tr>
             <td colspan="2">
               <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; gap:12px;">
@@ -1423,8 +1423,8 @@
           <tr><td>WIFI SSID:</td><td><input size="16" maxlength="32" type="text" id="wifi_ssid" value="" autocomplete="off"></td></tr>
           <tr><td>WIFI PASSWORD:</td><td><input size="16" maxlength="63" minlength="8" type="text" id="wifi_pass" value="********" autocomplete="off"></td></tr>
           <tr><td>WIFI HOSTNAME:</td><td><input size="16" maxlength="16" type="text" id="wifi_host" value="" autocomplete="off"></td></tr>
-          <tr><th colspan="2"><center>Printer</center></th></tr>
-          <tr><td>PRINTER HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="printer_host" value="" autocomplete="off"></td></tr>
+          <tr><th colspan="2"><center>Material Database</center></th></tr>
+          <tr><td>MATERIAL DB HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="printer_host" value="" autocomplete="off"></td></tr>
           <tr><th colspan="2"><center>Spoolman</center></th></tr>
           <tr><td>SPOOLMAN HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="spoolman_host" value="" autocomplete="off"></td></tr>
           <tr><td>SPOOLMAN PORT:</td><td><input size="16" maxlength="5" type="text" id="spoolman_port" placeholder="7912" value="" autocomplete="off"></td></tr>
@@ -1494,7 +1494,7 @@
                 <center>
                                     <p id="dstatus"></p>
                   <input id="dupload" type="button" class="btn" value="Update Database" onClick="uploadDb();" style="display:none;">
-                  <input id="pupload" type="button" class="btn" value="Update From Printer" onClick="uploadDbFromPrinter();" style="display:none;">
+                  <input id="pupload" type="button" class="btn" value="Update From Material DB" onClick="uploadDbFromPrinter();" style="display:none;">
                   <input id="supload" type="button" class="btn" style="background-color:#2E7D32;" value="Update From Spoolman" onClick="uploadDbFromSpoolman();" style="display:none;">
                   <input id="rbupload" type="button" class="btn" style="background-color:#C62828;" value="Reset Database" onClick="resetDb();">
                 </center>
@@ -1510,12 +1510,18 @@
     const dialogp = document.getElementById("pDialog");
     const dialogu = document.getElementById("uDialog");
     const dialogd = document.getElementById("dDialog");
+    
     function refreshLllStatus() {
       fetch('/lll/status').then(r => r.json()).then(d => {
         const el = document.getElementById('lll_stat');
-        if (el) el.textContent = (d.present ? 'Filament: EINGELEGT' : 'Filament: LEER') + (d.lastUart ? ' | ' + d.lastUart : '');
+        if (el) {
+          el.style.whiteSpace = 'normal';
+          el.style.wordBreak = 'break-word';
+          el.textContent = (d.present ? 'Filament: EINGELEGT' : 'Filament: LEER') + (d.state ? ' | ' + d.state : '');
+        }
       }).catch(() => {});
     }
+
     function lllCmd(cmd) {
       if (!cmd || !cmd.trim()) return;
       const fd = new URLSearchParams();
@@ -1564,7 +1570,7 @@
           <tr><td>Short Press (ms):</td><td><input id="lll_short_press_ms" type="number" step="50" min="100" max="2000" size="8" style="width:110px;"></td></tr>
           <tr><td>Current (mA):</td><td><input id="lll_current" type="number" step="50" min="200" max="1200" size="8" style="width:110px;"></td></tr>
           <tr><td>Insert Mode:</td><td>
-            <select id="lll_auto_insert" style="width:118px; padding:4px;">
+            <select id="lll_auto_insert" style="width:118px; height:auto; padding:4px; margin:0;">
               <option value="0">0 - Manual</option>
               <option value="1">1 - Auto</option>
             </select>

@@ -13,7 +13,6 @@
 #define I2C_SDA 4
 #define I2C_SCL 5
 #define PN532_RESET 7
-#define LLL_PRESENCE_PIN 3
 #define LLL_UART_RX 0
 #define LLL_UART_TX 1
 #define WS2812_PIN 6
@@ -57,6 +56,10 @@ bool encrypted = false;
 String lastReadData = "";
 String lastReadStatus = "";
 unsigned long readSeq = 0;
+
+// LLL Plus UART-Filamentstatus
+bool lllFilamentChanged = false;
+String lllRxLine = "";
 
 void saveConfig() {
   File file = LittleFS.open("/config.ini", "w");
@@ -399,6 +402,11 @@ void pollLllUart() {
       if (lllUartRxBuf.length() > 0) {
         lllLastUartLine = lllUartRxBuf;
         webLog("[LLL-UART] " + lllLastUartLine);
+        if (lllLastUartLine == "filament_present=1") {
+          lllFilamentPresent = true;
+        } else if (lllLastUartLine == "filament_present=0") {
+          lllFilamentPresent = false;
+        }
       }
       lllUartRxBuf = "";
     } else if (c != '\r' && lllUartRxBuf.length() < 240) {
@@ -429,67 +437,9 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
     statusOut = "Fehler: firmware.bin leer";
     return false;
   }
-  size_t fwSize = f.size();
-  if (fwSize > 65536 + 32) {
-    f.close();
-    statusOut = "Fehler: Datei zu groß (" + String(fwSize) + " B)";
-    return false;
-  }
 
-  Serial1.print("\nreboot_dfu\n");
-  Serial1.flush();
-  delay(350);
-
-  Serial1.end();
-  delay(30);
-  Serial1.begin(115200, SERIAL_8E1, LLL_UART_RX, LLL_UART_TX);
-  delay(50);
-
-  bool synced = false;
-  for (int attempt = 0; attempt < 15 && !synced; attempt++) {
-    while (Serial1.available()) Serial1.read();
-    Serial1.write((uint8_t)0x7F);
-    Serial1.flush();
-    if (stm32WaitAck(150)) synced = true;
-  }
-
-  if (!synced) {
-    f.close();
-    Serial1.end();
-    Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX);
-  webLog("[BOOT] LLL-Trigger GPIO" + String(LLL_PRESENCE_PIN) + "=" + String(digitalRead(LLL_PRESENCE_PIN)) + " | UART1 RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
-    statusOut = "Fehler: Kein ACK vom STM32-Bootloader";
-    return false;
-  }
-
-  Serial1.write((uint8_t)0x44);
-  Serial1.write((uint8_t)0xBB);
-  Serial1.flush();
-  if (!stm32WaitAck(1000)) {
-    f.close();
-    Serial1.end();
-    Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX);
-  webLog("[BOOT] LLL-Trigger GPIO" + String(LLL_PRESENCE_PIN) + "=" + String(digitalRead(LLL_PRESENCE_PIN)) + " | UART1 RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
-    statusOut = "Fehler: Erase abgelehnt";
-    return false;
-  }
-  Serial1.write((uint8_t)0xFF);
-  Serial1.write((uint8_t)0xFF);
-  Serial1.write((uint8_t)0x00);
-  Serial1.flush();
-  if (!stm32WaitAck(8000)) {
-    f.close();
-    Serial1.end();
-    Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX);
-  webLog("[BOOT] LLL-Trigger GPIO" + String(LLL_PRESENCE_PIN) + "=" + String(digitalRead(LLL_PRESENCE_PIN)) + " | UART1 RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
-    statusOut = "Fehler: Mass Erase Timeout";
-    return false;
-  }
-
-  uint8_t chunk[256];
-  uint32_t addr = 0x08000000UL;
-  size_t written = 0;
-  size_t codeLen = fwSize;
+  size_t codeLen = f.size();
+  // DFU-Suffix (16 Bytes am Ende, falls von PlatformIO angehängt) abschneiden
   if (codeLen > 16) {
     f.seek(codeLen - 16);
     uint8_t tail[16];
@@ -498,53 +448,80 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
     f.seek(0);
   }
 
+  if (codeLen > (0x0800F800UL - 0x08003000UL)) {
+    f.close();
+    statusOut = "Fehler: Datei zu groß (" + String(codeLen) + " B)";
+    return false;
+  }
+
+  // 1. LLL Plus in den PB10/PB11-Bootloader schicken (115200 8N1 bleibt durchgehend aktiv)
+  Serial1.print("\nreboot_dfu\n");
+  Serial1.flush();
+  delay(250);
+
+  // 2. Sync mit 0xA0 -> erwartet 0x79
+  bool synced = false;
+  for (int i = 0; i < 20 && !synced; i++) {
+    while (Serial1.available()) Serial1.read();
+    Serial1.write((uint8_t)0xA0);
+    Serial1.flush();
+    if (stm32WaitAck(150)) synced = true;
+  }
+  if (!synced) {
+    f.close();
+    statusOut = "Fehler: Kein ACK vom PB10/PB11-Bootloader";
+    return false;
+  }
+
+  // 3. Erase (löscht nur 0x08003000..0x0800F7FF, lässt Bootloader & Config in Ruhe)
+  Serial1.write((uint8_t)0xA1);
+  Serial1.flush();
+  if (!stm32WaitAck(8000)) {
+    f.close();
+    statusOut = "Fehler: Erase fehlgeschlagen";
+    return false;
+  }
+
+  // 4. Write in 64-Byte-Blöcken ab 0x08003000
+  uint8_t chunk[64];
+  uint32_t addr = 0x08003000UL;
+  size_t written = 0;
   while (written < codeLen) {
     memset(chunk, 0xFF, sizeof(chunk));
-    size_t toRead = min((size_t)256, codeLen - written);
+    size_t toRead = min((size_t)64, codeLen - written);
     f.read(chunk, toRead);
-    size_t padLen = (toRead + 3) & ~((size_t)3);
-    if (padLen == 0) padLen = 4;
+    uint8_t len = (uint8_t)((toRead + 1) & ~1U); // gerade für Half-Word
 
-    Serial1.write((uint8_t)0x31);
-    Serial1.write((uint8_t)0xCE);
-    Serial1.flush();
-    if (!stm32WaitAck(500)) { f.close(); Serial1.end(); Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX); statusOut = "Write abgelehnt"; return false; }
+    uint8_t hdr[5] = {
+      (uint8_t)(addr >> 24), (uint8_t)(addr >> 16),
+      (uint8_t)(addr >> 8),  (uint8_t)addr, len
+    };
+    uint8_t csum = 0;
+    for (int i = 0; i < 5; i++) csum ^= hdr[i];
+    for (uint8_t i = 0; i < len; i++) csum ^= chunk[i];
 
-    uint8_t a[4] = { (uint8_t)(addr >> 24), (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr };
-    Serial1.write(a, 4);
-    Serial1.write((uint8_t)(a[0] ^ a[1] ^ a[2] ^ a[3]));
-    Serial1.flush();
-    if (!stm32WaitAck(500)) { f.close(); Serial1.end(); Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX); statusOut = "Adresse abgelehnt"; return false; }
-
-    uint8_t nByte = (uint8_t)(padLen - 1);
-    uint8_t csum = nByte;
-    for (size_t i = 0; i < padLen; i++) csum ^= chunk[i];
-    Serial1.write(nByte);
-    Serial1.write(chunk, padLen);
+    Serial1.write((uint8_t)0xA2);
+    Serial1.write(hdr, 5);
+    Serial1.write(chunk, len);
     Serial1.write(csum);
     Serial1.flush();
-    if (!stm32WaitAck(1000)) { f.close(); Serial1.end(); Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX); statusOut = "Block-Write Fehler"; return false; }
 
-    addr += (uint32_t)padLen;
+    if (!stm32WaitAck(1000)) {
+      f.close();
+      statusOut = "Fehler: Write bei 0x" + String(addr, HEX);
+      return false;
+    }
+    addr += len;
     written += toRead;
   }
   f.close();
 
-  Serial1.write((uint8_t)0x21);
-  Serial1.write((uint8_t)0xDE);
+  // 5. Bootloader beenden & neue App bei 0x08003000 starten
+  Serial1.write((uint8_t)0xA3);
   Serial1.flush();
-  if (stm32WaitAck(500)) {
-    uint8_t g[5] = { 0x08, 0x00, 0x00, 0x00, 0x08 };
-    Serial1.write(g, 5);
-    Serial1.flush();
-    stm32WaitAck(500);
-  }
+  stm32WaitAck(500);
 
-  Serial1.end();
-  delay(30);
-  Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX);
-  webLog("[BOOT] LLL-Trigger GPIO" + String(LLL_PRESENCE_PIN) + "=" + String(digitalRead(LLL_PRESENCE_PIN)) + " | UART1 RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
-  statusOut = "OK: " + String(codeLen) + " Bytes geflasht!";
+  statusOut = "OK: " + String(codeLen) + " Bytes über PB10/PB11 geflasht!";
   return true;
 }
 
@@ -560,17 +537,19 @@ void webLog(const String &msg) {
 }
 
 extern int extActiveSyncedSid;
+
 void setup() {
   pinMode(LED_BUILTIN_C3, OUTPUT);
   digitalWrite(LED_BUILTIN_C3, HIGH);
-  pinMode(LLL_PRESENCE_PIN, INPUT_PULLDOWN);
   Serial.begin(115200);
   Serial1.begin(115200, SERIAL_8N1, LLL_UART_RX, LLL_UART_TX);
-  webLog("[BOOT] LLL-Trigger GPIO" + String(LLL_PRESENCE_PIN) + "=" + String(digitalRead(LLL_PRESENCE_PIN)) + " | UART1 RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
+  delay(100);
+  Serial1.print("\nquery\n");
+  webLog("[BOOT] LLL-Trigger=UART1 | RX=" + String(LLL_UART_RX) + " TX=" + String(LLL_UART_TX));
   delay(1500);
   Serial.println("\n=== ESP32-C3 External Spool RFID Reader (Read-Only) ===");
 
-  if (!LittleFS.begin(true)) {
+  if (!LittleFS.begin(false)) {
     Serial.println("LittleFS mount failed!");
   }
   loadConfig();
@@ -692,10 +671,25 @@ void setup() {
     String escUart = lllLastUartLine;
     escUart.replace("\"", "'");
     escUart.replace("\n", " | ");
+
+    String b = dispBrand; b.replace("\"", "'");
+    String m = dispType;  m.replace("\"", "'");
+    String c = dispColor; c.replace("\"", "");
+    String s = "";
+    if (lllLastUartLine.startsWith("status=")) {
+      s = lllLastUartLine.substring(7);
+      s.trim();
+      s.toUpperCase();
+    }
+
     String json = "{";
     json += "\"present\":" + String(lllFilamentPresent ? "true" : "false") + ",";
     json += "\"scanActive\":" + String(millis() < lllScanUntilMs ? "true" : "false") + ",";
     json += "\"activeSpoolId\":" + String(extActiveSyncedSid) + ",";
+    json += "\"brand\":\"" + b + "\",";
+    json += "\"material\":\"" + m + "\",";
+    json += "\"color\":\"" + c + "\",";
+    json += "\"state\":\"" + s + "\",";
     json += "\"lastUart\":\"" + escUart + "\"}";
     webServer.send(200, "application/json", json);
   });
@@ -795,21 +789,10 @@ void syncExternalSpoolToPrinter(int sid) {
   digitalWrite(8, sid > 0 ? LOW : HIGH);
   Serial.println(sid > 0 ? ("ExtSpool staged on K1C: #" + String(sid) + " (" + cleanType + ")") : "ExtSpool cleared on K1C");
 }
+
 void loop() {
   pollLllUart();
 
-  // Trigger-Pin GPIO3 (PA4 vom FLY-LLL Plus) mit 250ms Entprellung überwachen
-  static bool lllRawLast = false;
-  static unsigned long lllDebounceMs = 0;
-  bool rawPresent = (digitalRead(LLL_PRESENCE_PIN) == HIGH);
-  if (rawPresent != lllRawLast) {
-    lllRawLast = rawPresent;
-    lllDebounceMs = millis();
-    webLog("[LLL-DBG] GPIO" + String(LLL_PRESENCE_PIN) + " Flanke -> " + String(rawPresent ? "HIGH" : "LOW"));
-  }
-  if ((millis() - lllDebounceMs) >= 250UL) {
-    lllFilamentPresent = lllRawLast;
-  }
   if (lllFilamentPresent && !lllPrevPresent) {
     lllPrevPresent = true;
     lllTagReadDone = false;
@@ -841,8 +824,6 @@ void loop() {
 
   ArduinoOTA.handle();
   webServer.handleClient();
-
-
 
   // =========================================================================
   // 2. NFC TAG DETECTION & AUTHENTICATION (fast polling + retry)
