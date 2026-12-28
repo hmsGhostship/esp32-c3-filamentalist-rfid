@@ -457,7 +457,7 @@
       listEl.innerHTML = "";
       const hdr = document.createElement("div");
       hdr.style.cssText = "font-size:12.5px;font-weight:bold;margin:2px 0 6px 0;color:#1E293B;";
-      hdr.innerText = matching.length > 0 ? "Passende Spulen in Spoolman:" : "Alle definierten Spoolman-Farben:";
+      hdr.innerText = matching.length > 0 ? "Matching spools in Spoolman:" : "All configured Spoolman colors:";
       listEl.appendChild(hdr);
       for (const it of matching) {
         const row = document.createElement("div");
@@ -478,7 +478,7 @@
       if (matching.length > 0 && extra.length > 0) {
         const hdr2 = document.createElement("div");
         hdr2.style.cssText = "font-size:12.5px;font-weight:bold;margin:10px 0 6px 0;color:#1E293B;";
-        hdr2.innerText = "Weitere Spoolman-Farben:";
+        hdr2.innerText = "Other Spoolman colors:";
         listEl.appendChild(hdr2);
       }
       for (const hx of extra) {
@@ -648,6 +648,7 @@
             document.getElementById("printer_host").value = configData[3];
             document.getElementById("spoolman_host").value = configData.length > 4 ? configData[4] : "";
             document.getElementById("spoolman_port").value = configData.length > 5 ? configData[5] : "";
+            document.getElementById("k1c_host").value = configData.length > 6 ? configData[6] : "";
           } else {
             document.getElementById("ap_ssid").value = "K2_RFID";
             document.getElementById("wifi_ssid").value = "";
@@ -661,8 +662,7 @@
       xhr.send();
     }
     function saveConf() {
-     var postdata = "ap_ssid=" + encodeURIComponent(document.getElementById("ap_ssid").value) + "&ap_pass=" + encodeURIComponent(document.getElementById("ap_pass").value) + "&wifi_ssid=" + encodeURIComponent(document.getElementById("wifi_ssid").value) + "&wifi_pass=" + encodeURIComponent(document.getElementById("wifi_pass").value) + "&wifi_host=" + encodeURIComponent(document.getElementById("wifi_host").value) + "&printer_host=" + encodeURIComponent(document.getElementById("printer_host").value) + "&spoolman_host=" + encodeURIComponent(document.getElementById("spoolman_host").value) + "&spoolman_port=" + encodeURIComponent(document.getElementById("spoolman_port").value) + "&submit";
-      var xhr = new XMLHttpRequest();
+      var postdata = "ap_ssid=" + encodeURIComponent(document.getElementById("ap_ssid").value) + "&ap_pass=" + encodeURIComponent(document.getElementById("ap_pass").value) + "&wifi_ssid=" + encodeURIComponent(document.getElementById("wifi_ssid").value) + "&wifi_pass=" + encodeURIComponent(document.getElementById("wifi_pass").value) + "&wifi_host=" + encodeURIComponent(document.getElementById("wifi_host").value) + "&printer_host=" + encodeURIComponent(document.getElementById("printer_host").value) + "&k1c_host=" + encodeURIComponent(document.getElementById("k1c_host").value) + "&spoolman_host=" + encodeURIComponent(document.getElementById("spoolman_host").value) + "&spoolman_port=" + encodeURIComponent(document.getElementById("spoolman_port").value) + "&submit"; var xhr = new XMLHttpRequest();
       xhr.onreadystatechange = function () {
         if (this.readyState == 4 && this.status == 200) {
           dialog.close();
@@ -868,7 +868,12 @@
         let lines = [];
         for (const item of list) {
           if (item && item.base && item.base.id) {
-            lines.push(String(item.base.id) + "|" + (item.base.brand || "Generic") + "|" + (item.base.name || "PLA"));
+            lines.push(
+              String(item.base.id) + "|" +
+              (item.base.brand || "Generic") + "|" +
+              (item.base.name || "PLA") + "|" +
+              (item.base.meterialType || "PLA")
+          );
           }
         }
         const payload = lines.join("\n");
@@ -1260,6 +1265,30 @@
         setInterval(pollMode, 1000);
       }, 2000);
     });
+
+    async function loadAutoPush() {
+      try {
+        const r = await fetch('/lll/autopush');
+        if (!r.ok) return;
+        const d = await r.json();
+        const sec = Math.round((d.ms || 0) / 1000);
+        document.getElementById('apSec').value = sec;
+        document.getElementById('apStatus').textContent = sec === 0 ? 'Off' : sec + 's activ';
+      } catch (e) {}
+    }
+
+    async function saveAutoPush() {
+      const sec = Math.max(0, parseInt(document.getElementById('apSec').value || '0', 10));
+      const ms = sec === 0 ? 0 : Math.max(5000, sec * 1000);
+      const body = new URLSearchParams({ ms: String(ms) });
+      const r = await fetch('/lll/autopush', { method: 'POST', body });
+      const txt = await r.text();
+      document.getElementById('apStatus').textContent = txt;
+      await loadAutoPush();
+    }
+
+    window.addEventListener('DOMContentLoaded', loadAutoPush);
+
   </script>
 </head>
 <body>
@@ -1324,7 +1353,7 @@
       <div class="main">
         <table style="width:92%; max-width:460px;">
           <tr>
-            <td style="vertical-align:bottom;"><label style="display:block; text-align:left;">Spoolman-Farbe waehlen</label></td>
+            <td style="vertical-align:bottom;"><label style="display:block; text-align:left;">Choose Spoolman color</label></td>
             <td>
               <div style="display:flex; justify-content:flex-end; padding-top:8px;">
                 <div onClick="document.getElementById('smColorDialog').close();" title="Home" style="cursor:pointer; text-align:center; color:#0047AB;">
@@ -1337,7 +1366,7 @@
         </table>
         <div id="smColorList" class="sm-list"></div>
         <div style="margin-top:8px;">
-          <input type="button" class="btn" style="background-color:#1976D2; padding:10px 18px; font-size:14px;" value="Neue Farbe (Farbpalette)..." onclick="openNativeColorPicker()">
+          <input type="button" class="btn" style="background-color:#1976D2; padding:10px 18px; font-size:14px;" value="New color (color palette)..." onclick="openNativeColorPicker()">
         </div>
       </div>
     </center>
@@ -1350,7 +1379,7 @@
             <td style="vertical-align:bottom;"><label style="display:block; text-align:left;">Add to Spoolman</label></td>
             <td>
               <div style="display:flex; justify-content:flex-end; padding-top:8px;">
-                <div onClick="document.getElementById('smAddDialog').close();" title="Zurück zur Hauptseite" style="cursor:pointer; text-align:center; color:#0047AB;">
+                <div onClick="document.getElementById('smAddDialog').close();" title="Back to home page" style="cursor:pointer; text-align:center; color:#0047AB;">
                   <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                   <div style="font-size:11px; margin-top:-4px;">Home</div>
                 </div>
@@ -1400,15 +1429,15 @@
               <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; gap:12px;">
                 <div></div>
                 <div style="display:flex; gap:18px;">
-                  <div onClick="loadDbUpdate();" title="Datenbank aktualisieren oder zurücksetzen" style="cursor:pointer; text-align:center; color:#0047AB;">
+                  <div onClick="loadDbUpdate();" title="Update or reset database" style="cursor:pointer; text-align:center; color:#0047AB;">
                     <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M4,7v2c0,0.55-0.45,1-1,1H2v4h1c0.55,0,1,0.45,1,1v2c0,1.65,1.35,3,3,3h3v-2H7c-0.55,0-1-0.45-1-1v-2c0-1.3-0.84-2.42-2-2.83v-0.34C5.16,11.42,6,10.3,6,9V7c0-0.55,0.45-1,1-1h3V4H7C5.35,4,4,5.35,4,7z"/><path d="M21,10c-0.55,0-1-0.45-1-1V7c0-1.65-1.35-3-3-3h-3v2h3c0.55,0,1,0.45,1,1v2c0,1.3,0.84,2.42,2,2.83v0.34c-1.16,0.41-2,1.52-2,2.83v2c0,0.55-0.45,1-1,1h-3v2h3c1.65,0,3-1.35,3-3v-2c0-0.55,0.45-1,1-1h1v-4H21z"/></svg>
                     <div style="font-size:11px; margin-top:-4px;">Database</div>
                   </div>
-                  <div onClick="loadUpdate();" title="Firmware-Update (.bin) hochladen" style="cursor:pointer; text-align:center; color:#0047AB;">
+                  <div onClick="loadUpdate();" title="Upload firmware update (.bin)" style="cursor:pointer; text-align:center; color:#0047AB;">
                     <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M14,2H6C4.9,2,4.01,2.9,4.01,4L4,20c0,1.1,0.89,2,1.99,2H18c1.1,0,2-0.9,2-2V8L14,2z M18,20H6V4h7v5h5V20z M8,15.01l1.41,1.41L11,14.84V19h2v-4.16l1.59,1.59L16,15.01L12.01,11L8,15.01z"/></svg>
                     <div style="font-size:11px; margin-top:-4px;">Firmware</div>
                   </div>
-                  <div onClick="dialog.close();" title="Zurück zur Hauptseite" style="cursor:pointer; text-align:center; color:#0047AB;">
+                  <div onClick="dialog.close();" title="Back to home page" style="cursor:pointer; text-align:center; color:#0047AB;">
                     <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                     <div style="font-size:11px; margin-top:-4px;">Home</div>
                   </div>
@@ -1425,14 +1454,23 @@
           <tr><td>WIFI HOSTNAME:</td><td><input size="16" maxlength="16" type="text" id="wifi_host" value="" autocomplete="off"></td></tr>
           <tr><th colspan="2"><center>Material Database</center></th></tr>
           <tr><td>MATERIAL DB HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="printer_host" value="" autocomplete="off"></td></tr>
+          <tr><td>K1C PRINTER IP:</td><td><input size="16" maxlength="64" type="text" id="k1c_host" placeholder="e.g. 192.168.178.xxx" value="" autocomplete="off"></td></tr>
           <tr><th colspan="2"><center>Spoolman</center></th></tr>
           <tr><td>SPOOLMAN HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="spoolman_host" value="" autocomplete="off"></td></tr>
           <tr><td>SPOOLMAN PORT:</td><td><input size="16" maxlength="5" type="text" id="spoolman_port" placeholder="7912" value="" autocomplete="off"></td></tr>
           <tr><th colspan="2"><center>FLY-LLL Plus Buffer</center></th></tr>
-          <tr><td>Status:</td><td id="lll_stat" style="font-size:12px;">Bereit</td></tr>
+          <tr><td>Status:</td><td id="lll_stat" style="font-size:12px;">Ready</td></tr>
+          <tr>
+            <td>RFID Auto-Push (s, 0=Off):</td>
+            <td>
+              <input id="apSec" type="number" min="0" max="3600" step="5" value="30" style="width:72px;">
+              <input type="button" class="btn" style="padding:4px 10px; margin-left:4px;" value="Set" onclick="saveAutoPush()">
+              <div id="apStatus" style="font-size:11px; font-family:monospace; margin-top:2px;"></div>
+            </td>
+          </tr>
           <tr>
             <td colspan="2" style="text-align:center;">
-              <input type="button" class="btn" style="background:#1565C0; margin-bottom:4px;" value="FLY-LLL Plus Konfigurator öffnen" onclick="openLllModal()"><br><input type="button" class="btn" style="background:#37474F;" value="Live-Konsole öffnen (/log)" onclick="location.href='/log'">
+              <input type="button" class="btn" style="background:#1565C0; margin-bottom:4px;" value="open FLY-LLL Plus Configurator" onclick="openLllModal()"><br><input type="button" class="btn" style="background:#37474F;" value="Open Live-Console (/log)" onclick="location.href='/log'">
             </td>
           </tr>
           </table>
@@ -1448,7 +1486,7 @@
           <tr>
             <td>
               <div style="display:flex; justify-content:flex-end; padding-top:8px;">
-                <div onClick="dialogu.close();" title="Zurück zu den Einstellungen" style="cursor:pointer; text-align:center; color:#0047AB;">
+                <div onClick="dialogu.close();" title="Back to settings" style="cursor:pointer; text-align:center; color:#0047AB;">
                   <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                   <div style="font-size:11px; margin-top:-4px;">Home</div>
                 </div>
@@ -1477,7 +1515,7 @@
           <tr>
             <td>
               <div style="display:flex; justify-content:flex-end; padding-top:8px;">
-                <div onClick="dialogd.close();" title="Zurück zu den Einstellungen" style="cursor:pointer; text-align:center; color:#0047AB;">
+                <div onClick="dialogd.close();" title="Back to settings" style="cursor:pointer; text-align:center; color:#0047AB;">
                   <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                   <div style="font-size:11px; margin-top:-4px;">Home</div>
                 </div>
@@ -1517,7 +1555,7 @@
         if (el) {
           el.style.whiteSpace = 'normal';
           el.style.wordBreak = 'break-word';
-          el.textContent = (d.present ? 'Filament: EINGELEGT' : 'Filament: LEER') + (d.state ? ' | ' + d.state : '');
+          el.textContent = (d.present ? 'Filament: INSERTED' : 'Filament: EMPTY') + (d.state ? ' | ' + d.state : '');
         }
       }).catch(() => {});
     }
@@ -1532,9 +1570,9 @@
       });
     }
     function lllBootDfu() {
-      if (!confirm('FLY-LLL Plus jetzt in den DFU-Bootloader umschalten?')) return;
+      if (!confirm('Switch FLY-LLL Plus to DFU bootloader now?')) return;
       fetch('/lll/dfu', { method: 'POST' }).then(r => r.text()).then(t => {
-        alert('FLY-LLL Plus Antwort: ' + t + '\nDu kannst die Firmware jetzt flashen.');
+        alert('FLY-LLL Plus response: ' + t + '\nYou can now flash the firmware.');
       });
     }
     setInterval(() => { if (dialog && dialog.open) refreshLllStatus(); }, 2500);
@@ -1546,9 +1584,9 @@
           <tr>
             <td colspan="2">
               <div style="display:flex; justify-content:flex-end; padding-top:8px;">
-                <div onClick="document.getElementById('lllDialog').close();" title="Zurück zu den Einstellungen" style="cursor:pointer; text-align:center; color:#0047AB;">
+                <div onClick="document.getElementById('lllDialog').close();" title="Back to settings" style="cursor:pointer; text-align:center; color:#0047AB;">
                   <svg xmlns="http://w3.org" height="28px" viewBox="0 0 24 24" width="28px"><path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
-                  <div style="font-size:11px; margin-top:-4px;">Zurück</div>
+                  <div style="font-size:11px; margin-top:-4px;">Back</div>
                 </div>
               </div>
             </td>
@@ -1593,7 +1631,7 @@
           </tr>
           <tr>
             <td colspan="2">
-              <pre id="lll_log" style="background:#111; color:#81D4FA; padding:8px; border-radius:6px; font-size:11px; height:145px; width:100%; box-sizing:border-box; overflow-y:auto; overflow-x:hidden; white-space:pre-wrap; word-break:break-word; margin:6px auto 0 auto; text-align:left;">Bereit. Klicke auf "Read Current"...</pre>
+              <pre id="lll_log" style="background:#111; color:#81D4FA; padding:8px; border-radius:6px; font-size:11px; height:145px; width:100%; box-sizing:border-box; overflow-y:auto; overflow-x:hidden; white-space:pre-wrap; word-break:break-word; margin:6px auto 0 auto; text-align:left;">Ready. Click "Read Current"...</pre>
             </td>
           </tr>
         </table>
@@ -1648,7 +1686,7 @@
       document.getElementById('lll_speed').value = 55;
       document.getElementById('lll_short_press_ms').value = 600;
       document.getElementById('lll_current').value = 600;
-      lllLog('Preset CFS-C + Y-Splitter geladen (klicke Save to Flash).');
+      lllLog('CFS-C + Y-Splitter preset loaded (click Save to Flash).');
     }
     function lllPresetSingle() {
       document.getElementById('lll_y_dist').value = 0;
@@ -1657,7 +1695,7 @@
       document.getElementById('lll_speed').value = 55;
       document.getElementById('lll_short_press_ms').value = 600;
       document.getElementById('lll_current').value = 600;
-      lllLog('Preset Single Spool geladen (klicke Save to Flash).');
+      lllLog('Single Spool preset loaded (click Save to Flash).');
     }
     async function lllSaveAll() {
       const pairs = [
@@ -1679,14 +1717,14 @@
     }
     function lllFwSelected() {
       const f = document.getElementById('lll_fw_file').files[0];
-      document.getElementById('lll_fw_name').textContent = f ? ('Gewählt: ' + f.name + ' (' + f.size + ' B)') : '';
+      document.getElementById('lll_fw_name').textContent = f ? ('Selected: ' + f.name + ' (' + f.size + ' B)') : '';
       document.getElementById('lll_fw_btn').style.display = f ? 'inline-block' : 'none';
     }
     async function lllUploadFw() {
       const f = document.getElementById('lll_fw_file').files[0];
       if (!f) return;
-      if (!confirm('Firmware "' + f.name + '" jetzt über WLAN/UART auf den FLY-LLL Plus flashen?')) return;
-      lllLog('> Übertrage ' + f.name + ' an ESP32-C3 & flashe STM32...');
+      if (!confirm('Flash firmware "' + f.name + '" to FLY-LLL Plus via WLAN/UART now?')) return;
+      lllLog('> Transferring ' + f.name + ' to ESP32-C3 and flashing STM32...');
       document.getElementById('lll_fw_btn').disabled = true;
       try {
         const fd = new FormData();
@@ -1696,7 +1734,7 @@
         lllLog('< ' + t);
         alert(t);
       } catch (e) {
-        lllLog('< Fehler: ' + e.message);
+        lllLog('< Error: ' + e.message);
       } finally {
         document.getElementById('lll_fw_btn').disabled = false;
       }

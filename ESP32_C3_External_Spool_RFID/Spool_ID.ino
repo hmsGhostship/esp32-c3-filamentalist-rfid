@@ -10,12 +10,19 @@
 #include <ArduinoOTA.h>
 #include <LittleFS.h>
 #include "src/includes.h"
+#include <WebSocketsClient.h>
+#include <ArduinoJson.h>
+
 #define I2C_SDA 4
 #define I2C_SCL 5
 #define PN532_RESET 7
 #define LLL_UART_RX 0
 #define LLL_UART_TX 1
 #define WS2812_PIN 6
+
+WebSocketsClient k1cWs;
+String k1cWsPending = "";
+bool k1cWsSent = true;
 
 Adafruit_PN532 nfc(-1, -1, &Wire);
 bool hasPn532 = false;
@@ -31,6 +38,7 @@ String dispType   = "PLA";
 String dispSize   = "1 KG";
 String dispColor  = "0000FF";
 String dispMsg    = "Ready...";
+String dispBaseType = "PLA";
 
 uint8_t key[6];
 uint8_t ekey[6];
@@ -49,6 +57,7 @@ String WIFI_SSID = "";
 String WIFI_PASS = "";
 String WIFI_HOSTNAME = "k1c-ext.local";
 String PRINTER_HOSTNAME = "";
+String K1C_HOST = "";
 String SPOOLMAN_HOST = "";
 String SPOOLMAN_PORT = "";
 bool encrypted = false;
@@ -56,6 +65,15 @@ bool encrypted = false;
 String lastReadData = "";
 String lastReadStatus = "";
 unsigned long readSeq = 0;
+unsigned long autoPushIntervalMs = 30000UL;
+unsigned long extLastSeenMs = 0;
+int extActiveSyncedSid = 0;
+
+// RFID-Display-Guard (nur aktiv, wenn ein Tag gelesen wurde)
+bool rfidTagActive = false;
+int  activeRfidSid = 0;
+unsigned long lastAutoPushMs = 0;
+
 
 // LLL Plus UART-Filamentstatus
 bool lllFilamentChanged = false;
@@ -67,7 +85,9 @@ void saveConfig() {
     file.print("\r\nAP_SSID=" + AP_SSID + "\r\nAP_PASS=" + AP_PASS +
                "\r\nWIFI_SSID=" + WIFI_SSID + "\r\nWIFI_PASS=" + WIFI_PASS +
                "\r\nWIFI_HOST=" + WIFI_HOSTNAME + "\r\nPRINTER_HOST=" + PRINTER_HOSTNAME +
+               "\r\nK1C_HOST=" + K1C_HOST +
                "\r\nSPOOLMAN_HOST=" + SPOOLMAN_HOST + "\r\nSPOOLMAN_PORT=" + SPOOLMAN_PORT +
+               "\r\nAUTO_PUSH_MS=" + String(autoPushIntervalMs) +
                "\r\nMODE=read\r\n");
     file.close();
   }
@@ -329,6 +349,7 @@ bool lookupSpoolmanDirectCpp(const String &matId, bool updateNameFromSm = true) 
   }
   return matched;
 }
+
 void lookupMaterialInDb(const String &matId) {
   if (LittleFS.exists("/idmap.txt")) {
     File f = LittleFS.open("/idmap.txt", "r");
@@ -340,9 +361,17 @@ void lookupMaterialInDb(const String &matId) {
         if (line.startsWith(prefix)) {
           int sep1 = line.indexOf('|');
           int sep2 = line.indexOf('|', sep1 + 1);
+          int sep3 = line.indexOf('|', sep2 + 1);
           if (sep1 != -1 && sep2 != -1) {
             dispBrand = line.substring(sep1 + 1, sep2);
-            dispType  = line.substring(sep2 + 1) + " (" + matId + ")";
+            if (sep3 != -1) {
+              dispType     = line.substring(sep2 + 1, sep3) + " (" + matId + ")";
+              dispBaseType = line.substring(sep3 + 1);
+              dispBaseType.trim();
+            } else {
+              dispType     = line.substring(sep2 + 1) + " (" + matId + ")";
+              dispBaseType = "PLA";
+            }
             f.close();
             lookupSpoolmanDirectCpp(matId, false); // Fetch remaining weight live from Spoolman
             return;
@@ -355,8 +384,9 @@ void lookupMaterialInDb(const String &matId) {
 
   // Not found in /idmap.txt -> look it up live in Spoolman
   if (!lookupSpoolmanDirectCpp(matId, true)) {
-    dispBrand = "Unknown";
-    dispType  = "ID: " + matId;
+    dispBrand    = "Unknown";
+    dispType     = "ID: " + matId;
+    dispBaseType = "";
   }
 }
 
@@ -536,7 +566,6 @@ void webLog(const String &msg) {
   webLogIdx = (webLogIdx + 1) % WEB_LOG_LINES;
 }
 
-extern int extActiveSyncedSid;
 
 void setup() {
   pinMode(LED_BUILTIN_C3, OUTPUT);
@@ -598,7 +627,7 @@ void setup() {
     Serial.print("Connecting to WiFi: " + WIFI_SSID);
     WiFi.begin(WIFI_SSID.c_str(), WIFI_PASS.c_str());
     unsigned long startAttempt = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 15000) {
+    while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 30000) {
       delay(500);
       Serial.print(".");
     }
@@ -723,6 +752,23 @@ void setup() {
       if (LittleFS.exists("/lll_fw.bin")) LittleFS.remove("/lll_fw.bin");
     }
   });
+  webServer.on("/lll/autopush", HTTP_GET, []() {
+    webServer.send(200, "application/json", "{\"ms\":" + String(autoPushIntervalMs) + "}");
+  });
+  webServer.on("/lll/autopush", HTTP_POST, []() {
+    if (!webServer.hasArg("ms")) {
+      webServer.send(400, "text/plain", "Missing ms");
+      return;
+    }
+    long v = webServer.arg("ms").toInt();
+    if (v < 0) v = 0;
+    if (v > 0 && v < 5000) v = 5000;
+    autoPushIntervalMs = (unsigned long)v;
+    lastAutoPushMs = millis();
+    saveConfig();
+    webServer.send(200, "text/plain", "OK " + String(autoPushIntervalMs));
+  });
+
   ArduinoOTA.setHostname("k1c-ext");
   ArduinoOTA.onStart([]() {
     hasPn532 = false;
@@ -736,7 +782,11 @@ void setup() {
     Serial.println("[OTA] Starte WLAN-Firmware-Update (PN532 PowerDown)...");
   });
   ArduinoOTA.onEnd([]() {
+    webServer.stop();
+    WiFi.disconnect(true, false);
+    delay(250);
     Serial.println("\n[OTA] Update abgeschlossen, Neustart...");
+    ESP.restart();
   });
   ArduinoOTA.onError([](ota_error_t error) {
     Serial.printf("[OTA] Fehler[%u]\n", error);
@@ -765,19 +815,131 @@ void setup() {
   webServer.begin();
 }
 
-unsigned long extLastSeenMs = 0;
-int extActiveSyncedSid = 0;
+
+
+
+String readWsReplySnippet(WiFiClient &ws, unsigned long timeoutMs = 400) {
+  unsigned long t0 = millis();
+  uint8_t hdr[2];
+  while (ws.connected() && (millis() - t0) < timeoutMs) {
+    if (ws.available() >= 2) {
+      ws.readBytes(hdr, 2);
+      uint8_t opcode = hdr[0] & 0x0F;
+      bool masked = (hdr[1] & 0x80) != 0;
+      uint64_t payLen = hdr[1] & 0x7F;
+      if (payLen == 126) {
+        if (ws.available() < 2) return "ws_hdr_short_126";
+        uint8_t ext[2];
+        ws.readBytes(ext, 2);
+        payLen = ((uint16_t)ext[0] << 8) | ext[1];
+      } else if (payLen == 127) {
+        return "ws_frame_too_long";
+      }
+      uint8_t maskKey[4] = {0};
+      if (masked) {
+        if (ws.available() < 4) return "ws_mask_short";
+        ws.readBytes(maskKey, 4);
+      }
+      String out = "";
+      uint64_t readCnt = 0;
+      unsigned long r0 = millis();
+      while (readCnt < payLen && (millis() - r0) < 250) {
+        if (ws.available()) {
+          uint8_t b = (uint8_t)ws.read();
+          if (masked) b ^= maskKey[readCnt % 4];
+          if (out.length() < 160 && b >= 32 && b <= 126) out += (char)b;
+          readCnt++;
+        } else {
+          delay(2);
+        }
+      }
+      if (opcode == 0x8) {
+        // WebSocket Close -> sauber mit Close-Frame antworten
+        const uint8_t closeFrame[6] = {0x88, 0x80, 0x12, 0x34, 0x56, 0x78};
+        ws.write(closeFrame, sizeof(closeFrame));
+        ws.flush();
+        return "CLOSE:" + out;
+      }
+      if (opcode == 0x9) {
+        return "PING";
+      }
+      return "OP" + String(opcode) + ":" + out;
+    }
+    delay(5);
+  }
+  return "NO_REPLY";
+}
+
+bool sendK1cModifyMaterialRaw(const String &host, uint16_t port, const String &jsonPayload) {
+  webLog("[K1C-TX] port=" + String(port) + " len=" + String(jsonPayload.length()) + " payload=" + jsonPayload);
+  WiFiClient ws;
+  ws.setTimeout(2000);
+  if (!ws.connect(host.c_str(), port)) {
+    webLog("[K1C-WS] TCP-Connect fehlgeschlagen: " + host + ":" + String(port));
+    return false;
+  }
+
+  String req = "GET / HTTP/1.1\r\n"
+               "Host: " + host + ":" + String(port) + "\r\n"
+               "Upgrade: websocket\r\n"
+               "Connection: Upgrade\r\n"
+               "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+               "Sec-WebSocket-Version: 13\r\n\r\n";
+  ws.print(req);
+
+  unsigned long t0 = millis();
+  String resp = "";
+  while (ws.connected() && millis() - t0 < 2000) {
+    while (ws.available()) {
+      resp += (char)ws.read();
+    }
+    if (resp.indexOf("\r\n\r\n") >= 0) break;
+    delay(5);
+  }
+
+  if (resp.indexOf("101") < 0) {
+    String firstLine = resp.substring(0, resp.indexOf('\r'));
+    webLog("[K1C-WS] Handshake fehlgeschlagen: " + firstLine);
+    ws.stop();
+    return false;
+  }
+
+  size_t len = jsonPayload.length();
+  uint8_t mask[4] = { 0x12, 0x34, 0x56, 0x78 };
+  ws.write((uint8_t)0x81);
+  if (len < 126) {
+    ws.write((uint8_t)(0x80 | len));
+  } else {
+    ws.write((uint8_t)(0x80 | 126));
+    ws.write((uint8_t)((len >> 8) & 0xFF));
+    ws.write((uint8_t)(len & 0xFF));
+  }
+  ws.write(mask, 4);
+  for (size_t i = 0; i < len; i++) {
+    ws.write((uint8_t)(jsonPayload[i] ^ mask[i % 4]));
+  }
+  ws.flush();
+
+  String rx = readWsReplySnippet(ws, 450);
+  ws.stop();
+  webLog("[K1C-WS] modifyMaterial gesendet (" + String(len) + " B) | RX=" + rx);
+  return !rx.startsWith("CLOSE:");
+}
 
 void syncExternalSpoolToPrinter(int sid) {
+  webLog("[K1C-DBG] sync aufgerufen: sid=" + String(sid) + " WiFi=" + String(WiFi.status()) + " Host='" + PRINTER_HOSTNAME + "'");
   if (WiFi.status() != WL_CONNECTED || PRINTER_HOSTNAME.length() == 0) return;
   String pHost = PRINTER_HOSTNAME; pHost.trim();
   if (!pHost.startsWith("http")) pHost = "http://" + pHost;
   int portPos = pHost.indexOf(':', 7);
   if (portPos >= 0) pHost = pHost.substring(0, portPos);
+
   String cleanType = dispType;
   int pIdx = cleanType.indexOf(" (");
   if (pIdx > 0) cleanType = cleanType.substring(0, pIdx);
-  String col = dispColor; col.replace("#", "");
+  String col = dispColor; col.replace("#", ""); col.toUpperCase();
+
+  // 1. Bestehender Sync an Port 8088 (bleibt unverändert)
   WiFiClient cl; HTTPClient http; http.setTimeout(2500);
   if (http.begin(cl, pHost + ":8088/api/ext_spool")) {
     http.addHeader("Content-Type", "application/json");
@@ -785,13 +947,56 @@ void syncExternalSpoolToPrinter(int sid) {
     http.POST(body);
     http.end();
   }
+
+  // 2. Live-Sync an K1C vectorp (Port 8443) für DB + sofortiges Display-Update
+  String k1cHostOnly = K1C_HOST;
+  k1cHostOnly.trim();
+  k1cHostOnly.replace("http://", "");
+  k1cHostOnly.replace("https://", "");
+  int k1cPortPos = k1cHostOnly.indexOf(':');
+  if (k1cPortPos >= 0) k1cHostOnly = k1cHostOnly.substring(0, k1cPortPos);
+
+  if (k1cHostOnly.length() > 0) {
+    String k1cType   = (sid != 0) ? dispBaseType : "";
+    String k1cVendor = (sid != 0) ? dispBrand : "";
+    String k1cName   = (sid != 0) ? cleanType : "";
+    String k1cRfid   = (sid != 0 && lastTagMatId.length() == 5) ? lastTagMatId : "00000";
+    String k1cColor = (sid != 0 && col.length() == 6) ? ("#" + col) : "";
+
+    uint32_t reqId = (esp_random() & 0x7FFFFFFFUL) + 1000000UL;
+    StaticJsonDocument<448> doc;
+    doc["method"] = "set";
+    doc["reqid"]  = reqId;
+    JsonObject mat = doc["params"]["modifyMaterial"].to<JsonObject>();
+    mat["boxId"]    = 0;
+    mat["id"]       = 0;
+    mat["rfid"]     = k1cRfid;
+    mat["type"]     = k1cType;
+    mat["vendor"]   = k1cVendor;
+    mat["name"]     = k1cName;
+    mat["color"]    = k1cColor;
+    mat["minTemp"]  = 195.0;
+    mat["maxTemp"]  = 230.0;
+    mat["pressure"] = "0.04";
+
+    k1cWsPending = "";
+    serializeJson(doc, k1cWsPending);
+    sendK1cModifyMaterialRaw(k1cHostOnly, 8443, k1cWsPending);
+  } else {
+    webLog("[K1C-WS] K1C_HOST ist leer - Live-Sync übersprungen");
+  }
+  k1cWsSent = true;
+
   extActiveSyncedSid = sid;
-  digitalWrite(8, sid > 0 ? LOW : HIGH);
+  digitalWrite(LED_BUILTIN_C3, sid > 0 ? LOW : HIGH);
   Serial.println(sid > 0 ? ("ExtSpool staged on K1C: #" + String(sid) + " (" + cleanType + ")") : "ExtSpool cleared on K1C");
 }
 
 void loop() {
   pollLllUart();
+  if (!k1cWsSent) {
+    k1cWs.loop();
+  }
 
   if (lllFilamentPresent && !lllPrevPresent) {
     lllPrevPresent = true;
@@ -800,11 +1005,13 @@ void loop() {
     lllScanUntilMs = millis() + 30000UL;
     setStatusRgb(0, 35, 60);
     webLog("[LLL-TRIG] Filament EINGELEGT -> Scan aktiv 30s (PN532=" + String(hasPn532 ? 1 : 0) + ")"); Serial.flush();
-  } else if (!lllFilamentPresent && lllPrevPresent) {
+    } else if (!lllFilamentPresent && lllPrevPresent) {
     lllPrevPresent = false;
     lllTagReadDone = false;
     pn532Listening = false;
     lllScanUntilMs = 0;
+    rfidTagActive = false;
+    activeRfidSid = 0;
     setStatusRgb(0, 0, 0);
     if (extActiveSyncedSid != 0) {
       int prevSid = extActiveSyncedSid;
@@ -824,6 +1031,13 @@ void loop() {
 
   ArduinoOTA.handle();
   webServer.handleClient();
+
+  if (rfidTagActive && WiFi.status() == WL_CONNECTED && (millis() - lastAutoPushMs >= autoPushIntervalMs)) {
+    lastAutoPushMs = millis();
+    extActiveSyncedSid = -999; // erzwingt einmaligen Re-Push an :8443
+    syncExternalSpoolToPrinter(activeRfidSid);
+    webLog("[LCD-GUARD] Re-Push fuer RFID sid=" + String(activeRfidSid));
+  }
 
   // =========================================================================
   // 2. NFC TAG DETECTION & AUTHENTICATION (fast polling + retry)
@@ -940,30 +1154,52 @@ void loop() {
     readSeq++;
     Serial.println("Read Tag: " + lastReadData + " (" + lastReadStatus + ")");
 
-    if (readOk && tagStr.length() >= 28) {
-      String matId = tagStr.substring(12, 17); lastTagMatId = matId;
-      dispColor = tagStr.substring(18, 24); lastTagColor = dispColor; lastTagColor.replace("#",""); lastTagColor.toUpperCase();
-      dispSize  = lenToWeightCpp(tagStr.substring(24, 28));
+  if (readOk && tagStr.length() >= 28) {
+      String matId = tagStr.substring(12, 17);
+      lastTagMatId = matId;
+      dispColor = tagStr.substring(18, 24);
+      lastTagColor = dispColor;
+      lastTagColor.replace("#", "");
+      lastTagColor.toUpperCase();
+      dispSize = lenToWeightCpp(tagStr.substring(24, 28));
       lastTagSerial = (tagStr.length() >= 34) ? tagStr.substring(28, 34) : "";
       String tagRes = (tagStr.length() >= 40) ? tagStr.substring(34, 40) : "";
       int tagSid = lastTagSerial.toInt();
-      spoolData = tagStr; int mappedSid = lookupFactorySerialMap(lastTagSerial);
-      if (mappedSid > 0) { dispSpoolId = mappedSid; }
-      else if (tagRes == "534D00" && tagSid > 0 && tagSid < 100000) { dispSpoolId = tagSid; }
-      else if (tagSid > 1 && tagSid < 100000) { dispSpoolId = tagSid; }
-      else { dispSpoolId = 0; }
+
+      spoolData = tagStr;
+      int mappedSid = lookupFactorySerialMap(lastTagSerial);
+      if (mappedSid > 0) {
+        dispSpoolId = mappedSid;
+      } else if (tagRes == "534D00" && tagSid > 0 && tagSid < 100000) {
+        dispSpoolId = tagSid;
+      } else if (tagSid > 1 && tagSid < 100000) {
+        dispSpoolId = tagSid;
+      } else {
+        dispSpoolId = 0;
+      }
+
       dispSpoolRemG = -1.0f;
       lookupMaterialInDb(matId);
       spoolData = tagStr;
-      dispMsg = "Read OK (" + matId + ")"; extLastSeenMs = millis(); lllTagReadDone = true; webLog("[NFC] Tag gelesen: MatID=" + matId + " | " + dispBrand + " " + dispType + " #" + dispColor + " (SM:" + String(dispSpoolId) + ")"); long rgbVal = strtol(lastTagColor.c_str(), NULL, 16); setStatusRgb(((rgbVal >> 16) & 0xFF) / 4, ((rgbVal >> 8) & 0xFF) / 4, (rgbVal & 0xFF) / 4); int sendSid = (dispSpoolId > 0) ? dispSpoolId : -1; if (sendSid != extActiveSyncedSid) syncExternalSpoolToPrinter(sendSid);
-    } else {
-      dispMsg   = "Read FAILED!"; webLog("[NFC] Block-Lesen fehlgeschlagen (Read FAILED)");
-    }
+      dispMsg = "Read OK (" + matId + ")";
+      extLastSeenMs = millis();
+      lllTagReadDone = true;
+      webLog("[NFC] Tag gelesen: MatID=" + matId + " | " + dispBrand + " " + dispType + " #" + dispColor + " (SM:" + String(dispSpoolId) + ")");
 
-    if (readOk) {
-    } else {
-    }
+      long rgbVal = strtol(lastTagColor.c_str(), NULL, 16);
+      setStatusRgb(((rgbVal >> 16) & 0xFF) / 4, ((rgbVal >> 8) & 0xFF) / 4, (rgbVal & 0xFF) / 4);
 
+      int sendSid = (dispSpoolId > 0) ? dispSpoolId : -1;
+      rfidTagActive = true;
+      activeRfidSid = sendSid;
+      lastAutoPushMs = millis();
+      if (sendSid != extActiveSyncedSid) {
+        syncExternalSpoolToPrinter(sendSid);
+      }
+    } else {
+      dispMsg = "Read FAILED!";
+      webLog("[NFC] Block-Lesen fehlgeschlagen (Read FAILED)");
+    }
   }
 
   lastTagTime = millis();
@@ -1004,7 +1240,7 @@ void handle404() {
 }
 
 void handleConfig() {
-  String htmStr = AP_SSID + "|-|" + WIFI_SSID + "|-|" + WIFI_HOSTNAME + "|-|" + PRINTER_HOSTNAME + "|-|" + SPOOLMAN_HOST + "|-|" + SPOOLMAN_PORT;
+  String htmStr = AP_SSID + "|-|" + WIFI_SSID + "|-|" + WIFI_HOSTNAME + "|-|" + PRINTER_HOSTNAME + "|-|" + SPOOLMAN_HOST + "|-|" + SPOOLMAN_PORT + "|-|" + K1C_HOST;
   webServer.setContentLength(htmStr.length());
   webServer.send(200, "text/plain", htmStr);
 }
@@ -1017,6 +1253,10 @@ void handleConfigP() {
     if (!webServer.arg("wifi_pass").equals("********")) WIFI_PASS = webServer.arg("wifi_pass");
     WIFI_HOSTNAME = webServer.arg("wifi_host");
     PRINTER_HOSTNAME = webServer.arg("printer_host");
+    if (webServer.hasArg("k1c_host")) {
+    K1C_HOST = webServer.arg("k1c_host");
+    K1C_HOST.trim();
+    }
     if (webServer.hasArg("spoolman_host")) {
       SPOOLMAN_HOST = webServer.arg("spoolman_host");
       SPOOLMAN_HOST.trim();
@@ -1330,8 +1570,21 @@ void loadConfig() {
       if (instr(iniData, "WIFI_PASS=")) { WIFI_PASS = split(iniData, "WIFI_PASS=", "\r\n"); WIFI_PASS.trim(); }
       if (instr(iniData, "WIFI_HOST=")) { WIFI_HOSTNAME = split(iniData, "WIFI_HOST=", "\r\n"); WIFI_HOSTNAME.trim(); }
       if (instr(iniData, "PRINTER_HOST=")) { PRINTER_HOSTNAME = split(iniData, "PRINTER_HOST=", "\r\n"); PRINTER_HOSTNAME.trim(); }
+      if (instr(iniData, "K1C_HOST=")) { K1C_HOST = split(iniData, "K1C_HOST=", "\r\n"); K1C_HOST.trim(); }
       if (instr(iniData, "SPOOLMAN_HOST=")) { SPOOLMAN_HOST = split(iniData, "SPOOLMAN_HOST=", "\r\n"); SPOOLMAN_HOST.trim(); }
       if (instr(iniData, "SPOOLMAN_PORT=")) { SPOOLMAN_PORT = split(iniData, "SPOOLMAN_PORT=", "\r\n"); SPOOLMAN_PORT.trim(); }
+      if (instr(iniData, "AUTO_PUSH_MS=")) {
+        String apStr = split(iniData, "AUTO_PUSH_MS=", "\r\n");
+        apStr.trim();
+        long apVal = apStr.toInt();
+        if (apVal <= 0) {
+          autoPushIntervalMs = 0;
+        } else if (apVal < 5000) {
+          autoPushIntervalMs = 5000UL;
+        } else {
+          autoPushIntervalMs = (unsigned long)apVal;
+        }
+      }
       if (instr(iniData, "MODE=")) {
         iniData.toLowerCase();
       }
@@ -1361,7 +1614,18 @@ void loadConfig() {
               String ln = mf.readStringUntil('\n'); ln.trim();
               if (ln.startsWith(pref)) {
                 int p2 = ln.indexOf('|', pref.length());
-                if (p2 > 0) { dispBrand = ln.substring(pref.length(), p2); dispType = ln.substring(p2 + 1) + " (" + bMatId + ")"; }
+                int p3 = (p2 > 0) ? ln.indexOf('|', p2 + 1) : -1;
+                if (p2 > 0) {
+                  dispBrand = ln.substring(pref.length(), p2);
+                  if (p3 > 0) {
+                    dispType     = ln.substring(p2 + 1, p3) + " (" + bMatId + ")";
+                    dispBaseType = ln.substring(p3 + 1);
+                    dispBaseType.trim();
+                  } else {
+                    dispType     = ln.substring(p2 + 1) + " (" + bMatId + ")";
+                    dispBaseType = "PLA";
+                  }
+                }
                 break;
               }
             }
