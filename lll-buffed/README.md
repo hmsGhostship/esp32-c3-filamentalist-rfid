@@ -21,6 +21,13 @@ When feeding an external spool through a **Y-splitter** shared with a **CFS-C**,
 - **2-Button Mode Toggle (`Forward + Retract` held 1 s):** Toggles between **Manual Insert** (`1x` long LED flash) and **Auto Insert** (`3x` fast LED flashes).
 - **Automatic Y-Splitter Collision Guard:** If resistance (`optical2`) occurs before `MIN_FEED_TO_EXTRUDER_DIST_MM`, the buffer detects that the Y-splitter is blocked by CFS-C filament and automatically retracts by `Y_SPLITTER_RETRACT_DIST_MM`.
 
+### ESP32-C3 Companion Bridge & Hardware Trigger (`PA4` & UART)
+
+To integrate the buffer with the **ESP32-C3 External Spool RFID Controller**, this firmware includes two additional hardware interfaces:
+
+- **Filament Presence Output (`PA4` $\rightarrow$ ESP32-C3 `GPIO3`):** Pin `PA4` is repurposed as a digital status output (`HIGH` when filament is inserted in the buffer, `LOW` when empty). This triggers the 30-second NFC scan window on the ESP32-C3 upon filament insertion and automatically clears the active spool in Klipper/Spoolman upon removal.
+- **Persistent Settings & Wireless Web-UI Flashing (`PA2` TX / `PA3` RX):** All motion and distance parameters can be configured over UART (`115200` baud) and saved permanently to STM32 flash. Furthermore, the ESP32-C3 can trigger the STM32 system bootloader (`AN3155`) remotely to flash new `.bin` firmware directly via the web interface—no USB cable or cover removal required.
+
 ### Measuring & Configuring Your Bowden Lengths (`lib/buffer/buffer_logic.hpp`)
 Measure along your PTFE path with a tape measure and enter your **actual distances in millimeters** (tolerances for gear slip and motor ramp are added automatically by `calcMoveTimeMs()`):
 
@@ -59,6 +66,16 @@ In addition to the original firmware, this firmware implements the following add
   after a few seconds of inactivity. Read more about this later in the document.
 
 ### Installation
+
+> **Browser-Based Configurator & Flasher (`configurator.html`):**
+> You can open **[`configurator.html`](https://github.com/hmsGhostship/esp32-c3-filamentalist-rfid/blob/main/lll-buffed/configurator.htm) ** locally in Chrome or Edge (`file:///...`) to configure parameters over USB-C (Web Serial) or flash `firmware.bin` directly via **WebDFU**—even for the initial flash (hold the `BOOT` button on the PCB while plugging in USB-C; Windows requires the WinUSB driver via Zadig for `STM32 BOOTLOADER`).
+> 
+> **Important:** Always disconnect the 4-pin 24V printer cable before connecting the FLY-LLL Plus via USB-C. Once the custom firmware is installed, future `.bin` updates and tweaks can also be done wirelessly via the **ESP32-C3 Web UI (`/?open=lll`)** without opening the case.
+
+
+> **Initial Flash vs. Future Updates:**
+> - **First-time installation:** Because the stock Mellow firmware does not support remote bootloader triggers, you must flash this custom firmware **once via USB** with the top cover removed (using the `B` and `R` buttons below).
+> - **Subsequent updates:** Once installed, you no longer need to open the case—future `.bin` updates can be flashed wirelessly via the **ESP32-C3 Web UI (`/?open=lll`)** or directly over a serial connection (e.g., via a browser-based Web Serial configurator / `stm32flash`).
 
 To install the firmware, you will need to use PlatformIO Core. Follow the
 official [PlatformIO installation instructions](https://platformio.org/install/cli).
