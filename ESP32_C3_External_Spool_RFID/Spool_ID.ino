@@ -556,6 +556,7 @@ void lookupMaterialInDb(const String &matId) {
 bool lllFilamentPresent = false;
 bool lllOutletPresent = false;
 bool lllPrevPresent = false;
+bool lllPrevOutlet = false;
 bool lllTagReadDone = false;
 bool pn532Listening = false;
 unsigned long lllScanUntilMs = 0;
@@ -1185,15 +1186,17 @@ void loop() {
     k1cWs.loop();
   }
 
-  if (lllFilamentPresent && !lllPrevPresent) {
+    bool anyPresent = (lllFilamentPresent || lllOutletPresent);
+  if (anyPresent && !lllPrevPresent) {
     lllPrevPresent = true;
     lllTagReadDone = false;
     pn532Listening = false;
     lllScanUntilMs = millis() + 30000UL;
     setStatusRgb(0, 35, 60);
     webLog("[LLL-TRIG] Filament EINGELEGT -> Scan aktiv 30s (PN532=" + String(hasPn532 ? 1 : 0) + ")"); Serial.flush();
-    } else if (!lllFilamentPresent && lllPrevPresent) {
+  } else if (!anyPresent && lllPrevPresent) {
     lllPrevPresent = false;
+    lllPrevOutlet = false;
     lllTagReadDone = false;
     pn532Listening = false;
     lllScanUntilMs = 0;
@@ -1220,8 +1223,17 @@ void loop() {
         }
       }
     }
-    webLog("[LLL] Filament entnommen -> K1C Spule geleert");
+    webLog("[LLL] Filament komplett entnommen -> K1C Spule geleert");
+  }
 
+  if (lllOutletPresent && !lllPrevOutlet) {
+    lllPrevOutlet = true;
+    if (!lllTagReadDone) {
+      lllScanUntilMs = millis() + 30000UL;
+      webLog("[LLL-TRIG] Ausgang (PA5) erreicht -> RFID-Scan um 30s verlaengert");
+    }
+  } else if (!lllOutletPresent) {
+    lllPrevOutlet = false;
   }
 
   ArduinoOTA.handle();
@@ -1263,7 +1275,7 @@ void loop() {
   }
 
   if (!hasPn532) { return; }
-  if (!lllFilamentPresent || lllTagReadDone) {
+  if (!anyPresent || lllTagReadDone) {
     pn532Listening = false;
     return;
   }
