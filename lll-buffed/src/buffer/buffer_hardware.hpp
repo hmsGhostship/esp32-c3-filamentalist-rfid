@@ -20,6 +20,7 @@ inline constexpr uint32_t PRESENCE_SWITCH = PB7;
 inline constexpr uint32_t PRESENCE_LED = PA8;
 inline constexpr uint32_t PRESENCE_OUTPUT = PB15;
 inline constexpr uint32_t EXT_PRESENCE_PIN = PA4;
+inline constexpr uint32_t OUTLET_SWITCH = PA5;
 inline constexpr uint32_t ERROR_LED = PA15;
 inline constexpr uint32_t BTN_BACKWARD = PB13;
 inline constexpr uint32_t BTN_FORWARD = PB12;
@@ -129,6 +130,7 @@ public:
     pinMode(OPTICAL_SENSOR_2, INPUT);
     pinMode(OPTICAL_SENSOR_3, INPUT);
     pinMode(PRESENCE_SWITCH, INPUT);
+    pinMode(OUTLET_SWITCH, INPUT_PULLUP);
     pinMode(BTN_BACKWARD, INPUT);
     pinMode(BTN_FORWARD, INPUT);
     pinMode(PRESENCE_OUTPUT, OUTPUT);
@@ -157,6 +159,7 @@ public:
   static bool optical2() { return digitalRead(OPTICAL_SENSOR_2) != 0; }
   static bool optical3() { return digitalRead(OPTICAL_SENSOR_3) != 0; }
   static bool filamentPresent() { return digitalRead(PRESENCE_SWITCH) == 0; }
+  static bool outletPresent() { return digitalRead(OUTLET_SWITCH) != 0; } // NC-Schalter: öffnet bei Filament -> HIGH
   static bool buttonForward() { return digitalRead(BTN_FORWARD) == LOW; }
   static bool buttonBackward() { return digitalRead(BTN_BACKWARD) == LOW; }
   static void setErrorLed(const bool on) { digitalWrite(ERROR_LED, on ? HIGH : LOW); }

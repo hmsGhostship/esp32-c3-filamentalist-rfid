@@ -327,22 +327,84 @@
       xhr.send();
     }
 
+    function splitHostPort(raw, defHost, defPort) {
+      var s = (raw || "").trim();
+      if (!s) return { h: defHost, p: defPort };
+      var idx = s.lastIndexOf(":");
+      if (idx > 0 && !s.includes("]")) {
+        return { h: s.substring(0, idx), p: s.substring(idx + 1) || defPort };
+      }
+      return { h: s, p: defPort };
+    }
     function initConfig() {
       var xhr = new XMLHttpRequest();
       xhr.onreadystatechange = function () {
         if (this.readyState == 4 && this.status == 200 && this.responseText.includes("|-|")) {
           var configData = this.responseText.split("|-|");
+          var prHost = configData.length > 3 ? configData[3].trim() : "";
           var smHost = configData.length > 4 ? configData[4].trim() : "";
+          var cp = splitHostPort(configData.length > 7 ? configData[7] : "", "klipper-companion.local", "8088");
+          document.getElementById("printer_host").value = prHost;
           document.getElementById("spoolman_host").value = smHost;
+          document.getElementById("companion_host").value = cp.h;
+          document.getElementById("companion_port").value = cp.p;
           document.getElementById("activeSpoolBadge").style.display = document.getElementById("smRow").style.display = smHost.length > 0 ? "block" : "none";
-          if (configData.length > 3 && configData[3].trim().length > 0) {
-            document.getElementById("printer_host").value = configData[3].trim();
-            autoSyncPrinterDb();
-          }
+          if (prHost.length > 0) autoSyncPrinterDb();
         }
       };
       xhr.open("GET", "/config", true);
       xhr.send();
+    }
+    function openConf() {
+      var xhr = new XMLHttpRequest();
+      xhr.onreadystatechange = function () {
+        if (this.readyState == 4 && this.status == 200) {
+          if (this.responseText.includes("|-|")) {
+            var configData = this.responseText.split("|-|");
+            var cp = splitHostPort(configData.length > 7 ? configData[7] : "", "klipper-companion.local", "8088");
+            document.getElementById("ap_ssid").value = configData[0];
+            document.getElementById("wifi_ssid").value = configData[1];
+            document.getElementById("wifi_host").value = configData[2];
+            document.getElementById("printer_host").value = configData[3];
+            document.getElementById("spoolman_host").value = configData.length > 4 ? configData[4] : "";
+            document.getElementById("companion_host").value = cp.h;
+            document.getElementById("companion_port").value = cp.p;
+          } else {
+            document.getElementById("ap_ssid").value = "K2_RFID";
+            document.getElementById("wifi_ssid").value = "";
+            document.getElementById("wifi_host").value = "k1c-ext.local";
+            document.getElementById("companion_host").value = "klipper-companion.local";
+            document.getElementById("companion_port").value = "8088";
+          }
+          document.getElementById("cDialog").showModal();
+          document.activeElement.blur();
+        }
+      };
+      xhr.open("GET", "/config", true);
+      xhr.send();
+    }
+    function saveConf() {
+      var ch = document.getElementById("companion_host").value.trim();
+      var cp = document.getElementById("companion_port").value.trim() || "8088";
+      var combined = ch ? (ch + ":" + cp) : "";
+      var postdata = "ap_ssid=" + encodeURIComponent(document.getElementById("ap_ssid").value)
+        + "&ap_pass=" + encodeURIComponent(document.getElementById("ap_pass").value)
+        + "&wifi_ssid=" + encodeURIComponent(document.getElementById("wifi_ssid").value)
+        + "&wifi_pass=" + encodeURIComponent(document.getElementById("wifi_pass").value)
+        + "&wifi_host=" + encodeURIComponent(document.getElementById("wifi_host").value)
+        + "&companion_host=" + encodeURIComponent(combined)
+        + "&submit";
+      var xhr = new XMLHttpRequest();
+      xhr.onreadystatechange = function () {
+        if (this.readyState == 4 && this.status == 200) {
+          dialog.close();
+          document.getElementById("message").innerHTML = "<label class=\"msg\">Config settings saved</label>";
+          setTimeout(function () { document.getElementById("message").innerHTML = "<label class=\"msg\">&nbsp;</label>"; }, 5000);
+        }
+      };
+      xhr.open("POST", "/config", true);
+      xhr.setRequestHeader("Content-type", "application/x-www-form-urlencoded");
+      xhr.send(postdata);
     }
       const compress = byteArray => {
       const cs = new CompressionStream('gzip');
@@ -636,44 +698,7 @@
       document.getElementById("materialColor").value = "#0000FF";
       sendData();
     }
-    function openConf() {
-      var xhr = new XMLHttpRequest();
-      xhr.onreadystatechange = function () {
-        if (this.readyState == 4 && this.status == 200) {
-          if (this.responseText.includes("|-|")) {
-            var configData = this.responseText.split("|-|");
-            document.getElementById("ap_ssid").value = configData[0];
-            document.getElementById("wifi_ssid").value = configData[1];
-            document.getElementById("wifi_host").value = configData[2];
-            document.getElementById("printer_host").value = configData[3];
-            document.getElementById("spoolman_host").value = configData.length > 4 ? configData[4] : "";
-            document.getElementById("spoolman_port").value = configData.length > 5 ? configData[5] : "";
-            document.getElementById("k1c_host").value = configData.length > 6 ? configData[6] : "";
-          } else {
-            document.getElementById("ap_ssid").value = "K2_RFID";
-            document.getElementById("wifi_ssid").value = "";
-            document.getElementById("wifi_host").value = "k2.local";
-          }
-          document.getElementById("cDialog").showModal();
-          document.activeElement.blur();
-        }
-      };
-      xhr.open("GET", "/config", true);
-      xhr.send();
-    }
-    function saveConf() {
-      var postdata = "ap_ssid=" + encodeURIComponent(document.getElementById("ap_ssid").value) + "&ap_pass=" + encodeURIComponent(document.getElementById("ap_pass").value) + "&wifi_ssid=" + encodeURIComponent(document.getElementById("wifi_ssid").value) + "&wifi_pass=" + encodeURIComponent(document.getElementById("wifi_pass").value) + "&wifi_host=" + encodeURIComponent(document.getElementById("wifi_host").value) + "&printer_host=" + encodeURIComponent(document.getElementById("printer_host").value) + "&k1c_host=" + encodeURIComponent(document.getElementById("k1c_host").value) + "&spoolman_host=" + encodeURIComponent(document.getElementById("spoolman_host").value) + "&spoolman_port=" + encodeURIComponent(document.getElementById("spoolman_port").value) + "&submit"; var xhr = new XMLHttpRequest();
-      xhr.onreadystatechange = function () {
-        if (this.readyState == 4 && this.status == 200) {
-          dialog.close();
-          document.getElementById("message").innerHTML = "<label class=\"msg\">Config settings saved</label>";
-          setTimeout(function () { document.getElementById("message").innerHTML = "<label class=\"msg\">&nbsp;</label>"; }, 5000);
-        }
-      };
-      xhr.open("POST", "/config", true);
-      xhr.setRequestHeader("Content-type", "application/x-www-form-urlencoded");
-      xhr.send(postdata);
-    }
+    
     function findNearestColor(hex) {
       hex = hex.replace(/^#/, "");
       const r = parseInt(hex.substr(0, 2), 16) || 0, g = parseInt(hex.substr(2, 2), 16) || 0, b = parseInt(hex.substr(4, 2), 16) || 0;
@@ -1056,20 +1081,33 @@
         });
       };
     }
-    function downloadDb() {
-      var xhr = new XMLHttpRequest();
-      return new Promise(resolve => {
-        xhr.onreadystatechange = function () {
-          if (this.readyState === XMLHttpRequest.DONE) resolve(xhr.status === 200 ? xhr.responseText : "");
-        };
-        let host = document.getElementById("printer_host").value.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-        if (host && !host.includes(":")) host += ":8088";
-        xhr.open('GET', 'http://' + host + '/api/export');
-        xhr.timeout = 5000;
-        xhr.send();
-      });
+    
+    async function downloadDb() {
+      const cleanHost = (val, port) => {
+        let h = String(val || "").trim().replace(/^https?:\/\//i, "").split("/")[0];
+        if (h && !h.includes(":")) h += ":" + (port || "8088");
+        return h;
+      };
+      const cp = document.getElementById("companion_port") ? document.getElementById("companion_port").value.trim() : "8088";
+      const hosts = [
+        cleanHost(document.getElementById("companion_host")?.value, cp),
+        cleanHost(document.getElementById("spoolman_host")?.value, "8088"),
+        cleanHost(document.getElementById("printer_host")?.value, "8088")
+      ].filter((v, i, a) => v && a.indexOf(v) === i);
+
+      for (const h of hosts) {
+        try {
+          const r = await fetch("http://" + h + "/api/export", { cache: "no-store" });
+          if (r.ok) {
+            const txt = await r.text();
+            if (txt.includes('"kvParam":')) return txt;
+          }
+        } catch (e) {}
+      }
+      return "";
     }
-          async function mergeSpoolmanIntoDbString(baseJsonStr) {
+
+    async function mergeSpoolmanIntoDbString(baseJsonStr) {
       const smHost = document.getElementById("spoolman_host").value.trim();
       let dbObj = null;
       try { dbObj = JSON.parse(baseJsonStr); } catch (e) {}
@@ -1452,12 +1490,10 @@
           <tr><td>WIFI SSID:</td><td><input size="16" maxlength="32" type="text" id="wifi_ssid" value="" autocomplete="off"></td></tr>
           <tr><td>WIFI PASSWORD:</td><td><input size="16" maxlength="63" minlength="8" type="text" id="wifi_pass" value="********" autocomplete="off"></td></tr>
           <tr><td>WIFI HOSTNAME:</td><td><input size="16" maxlength="16" type="text" id="wifi_host" value="" autocomplete="off"></td></tr>
-          <tr><th colspan="2"><center>Material Database</center></th></tr>
-          <tr><td>MATERIAL DB HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="printer_host" value="" autocomplete="off"></td></tr>
-          <tr><td>K1C PRINTER IP:</td><td><input size="16" maxlength="64" type="text" id="k1c_host" placeholder="e.g. 192.168.178.xxx" value="" autocomplete="off"></td></tr>
-          <tr><th colspan="2"><center>Spoolman</center></th></tr>
-          <tr><td>SPOOLMAN HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="spoolman_host" value="" autocomplete="off"></td></tr>
-          <tr><td>SPOOLMAN PORT:</td><td><input size="16" maxlength="5" type="text" id="spoolman_port" placeholder="7912" value="" autocomplete="off"></td></tr>
+          <tr><th colspan="2"><center>Companion Hub</center></th></tr>
+          <tr><td>COMPANION HOST/IP:</td><td><input size="16" maxlength="64" type="text" id="companion_host" placeholder="klipper-companion.local" value="" autocomplete="off"></td></tr>
+          <tr><td>COMPANION PORT:</td><td><input size="16" maxlength="5" type="text" id="companion_port" placeholder="8088" value="8088" autocomplete="off"></td></tr>
+          <tr style="display:none;"><td colspan="2"><input type="hidden" id="printer_host"><input type="hidden" id="spoolman_host"></td></tr>
           <tr><th colspan="2"><center>FLY-LLL Plus Buffer</center></th></tr>
           <tr><td>Status:</td><td id="lll_stat" style="font-size:12px;">Ready</td></tr>
           <tr>
@@ -1555,7 +1591,7 @@
         if (el) {
           el.style.whiteSpace = 'normal';
           el.style.wordBreak = 'break-word';
-          el.textContent = (d.present ? 'Filament: INSERTED' : 'Filament: EMPTY') + (d.state ? ' | ' + d.state : '');
+          el.textContent = 'In: ' + (d.present ? 'INSERTED' : 'EMPTY') + ' | Out (PA5): ' + (d.outletPresent ? 'LOADED' : 'FREE') + (d.state ? ' | ' + d.state : '');
         }
       }).catch(() => {});
     }
@@ -1595,16 +1631,15 @@
           <tr>
             <td colspan="2" style="text-align:center; padding-top:6px;">
               <input type="button" class="btn" style="padding:5px 10px; font-size:12px;" value="Read Current" onclick="lllQuery()">
-              <input type="button" class="btn" style="padding:5px 10px; font-size:12px; background:#455A64;" value="CFS-C + Y" onclick="lllPresetCfs()">
-              <input type="button" class="btn" style="padding:5px 10px; font-size:12px; background:#455A64;" value="Single Spool" onclick="lllPresetSingle()">
+              <input type="button" class="btn" style="padding:5px 10px; font-size:12px; background:#455A64;" value="2-Sensor Standard" onclick="lllPresetDualSensor()">
+              <input type="button" class="btn" style="padding:5px 10px; font-size:12px; background:#455A64;" value="Long Bowden" onclick="lllPresetLongBowden()">
             </td>
           </tr>
           <tr><td>Speed (mm/s):</td><td><input id="lll_speed" type="number" step="1" min="5" max="150" size="8" style="width:110px;"></td></tr>
-          <tr><td>Y-Splitter (mm):</td><td><input id="lll_y_dist" type="number" step="5" min="0" max="5000" size="8" style="width:110px;"></td></tr>
-          <tr><td>Collision (mm):</td><td><input id="lll_min_feed_dist" type="number" step="5" min="0" max="5000" size="8" style="width:110px;"></td></tr>
-          <tr><td>Full Retract (mm):</td><td><input id="lll_full_dist" type="number" step="5" min="10" max="5000" size="8" style="width:110px;"></td></tr>
-          <tr><td>Slip Comp (mm):</td><td><input id="lll_slip_comp" type="number" step="1" min="0" max="500" size="8" style="width:110px;"></td></tr>
-          <tr><td>Ramp Offset (ms):</td><td><input id="lll_ramp_ms" type="number" step="50" min="0" max="5000" size="8" style="width:110px;"></td></tr>
+          <tr><td>Outlet Overrun (mm):</td><td><input id="lll_y_dist" type="number" step="1" min="0" max="100" size="8" style="width:110px;"></td></tr>
+          <tr><td>Clear Retract (mm):</td><td><input id="lll_slip_comp" type="number" step="1" min="0" max="100" size="8" style="width:110px;"></td></tr>
+          <tr><td>Max FEED Safety (mm):</td><td><input id="lll_min_feed_dist" type="number" step="50" min="100" max="5000" size="8" style="width:110px;"></td></tr>
+          <tr><td>Max Retract Safety (mm):</td><td><input id="lll_full_dist" type="number" step="50" min="100" max="5000" size="8" style="width:110px;"></td></tr>
           <tr><td>Short Press (ms):</td><td><input id="lll_short_press_ms" type="number" step="50" min="100" max="2000" size="8" style="width:110px;"></td></tr>
           <tr><td>Current (mA):</td><td><input id="lll_current" type="number" step="50" min="200" max="1200" size="8" style="width:110px;"></td></tr>
           <tr><td>Insert Mode:</td><td>
@@ -1655,10 +1690,9 @@
         const v = line.slice(eq + 1).trim();
         if (k === 'speed') document.getElementById('lll_speed').value = parseFloat(v).toFixed(1);
         if (k === 'y_dist') document.getElementById('lll_y_dist').value = Math.round(parseFloat(v));
+        if (k === 'slip_comp') document.getElementById('lll_slip_comp').value = Math.round(parseFloat(v));
         if (k === 'min_feed_dist') document.getElementById('lll_min_feed_dist').value = Math.round(parseFloat(v));
         if (k === 'full_dist') document.getElementById('lll_full_dist').value = Math.round(parseFloat(v));
-        if (k === 'slip_comp') document.getElementById('lll_slip_comp').value = Math.round(parseFloat(v));
-        if (k === 'ramp_ms') document.getElementById('lll_ramp_ms').value = parseInt(v, 10);
         if (k === 'short_press_ms') document.getElementById('lll_short_press_ms').value = parseInt(v, 10);
         if (k === 'current') document.getElementById('lll_current').value = parseInt(v, 10);
         if (k === 'auto_insert') document.getElementById('lll_auto_insert').value = parseInt(v, 10) ? '1' : '0';
@@ -1679,32 +1713,35 @@
       document.getElementById('lllDialog').showModal();
       lllQuery();
     }
-    function lllPresetCfs() {
-      document.getElementById('lll_y_dist').value = 300;
-      document.getElementById('lll_min_feed_dist').value = 450;
-      document.getElementById('lll_full_dist').value = 1000;
+    function lllPresetDualSensor() {
       document.getElementById('lll_speed').value = 55;
+      document.getElementById('lll_y_dist').value = 8;
+      document.getElementById('lll_slip_comp').value = 12;
+      document.getElementById('lll_min_feed_dist').value = 1000;
+      document.getElementById('lll_full_dist').value = 1500;
       document.getElementById('lll_short_press_ms').value = 600;
       document.getElementById('lll_current').value = 600;
-      lllLog('CFS-C + Y-Splitter preset loaded (click Save to Flash).');
+      document.getElementById('lll_auto_insert').value = '1';
+      lllLog('2-Sensor Standard preset loaded (click Save to Flash).');
     }
-    function lllPresetSingle() {
-      document.getElementById('lll_y_dist').value = 0;
-      document.getElementById('lll_min_feed_dist').value = 0;
-      document.getElementById('lll_full_dist').value = 1000;
+    function lllPresetLongBowden() {
       document.getElementById('lll_speed').value = 55;
+      document.getElementById('lll_y_dist').value = 10;
+      document.getElementById('lll_slip_comp').value = 15;
+      document.getElementById('lll_min_feed_dist').value = 1800;
+      document.getElementById('lll_full_dist').value = 2200;
       document.getElementById('lll_short_press_ms').value = 600;
       document.getElementById('lll_current').value = 600;
-      lllLog('Single Spool preset loaded (click Save to Flash).');
+      document.getElementById('lll_auto_insert').value = '1';
+      lllLog('Long Bowden preset loaded (click Save to Flash).');
     }
     async function lllSaveAll() {
       const pairs = [
         ['set_speed', 'lll_speed'],
         ['set_y_dist', 'lll_y_dist'],
+        ['set_slip_comp', 'lll_slip_comp'],
         ['set_min_feed_dist', 'lll_min_feed_dist'],
         ['set_full_dist', 'lll_full_dist'],
-        ['set_slip_comp', 'lll_slip_comp'],
-        ['set_ramp_ms', 'lll_ramp_ms'],
         ['set_short_press_ms', 'lll_short_press_ms'],
         ['set_current', 'lll_current'],
         ['set_auto_insert', 'lll_auto_insert']
@@ -1713,6 +1750,7 @@
         const val = document.getElementById(id).value;
         if (val !== '') await lllSendRaw(cmd + ' ' + val);
       }
+      await lllSendRaw('set_ramp_ms 0');
       await lllSendRaw('save');
     }
     function lllFwSelected() {

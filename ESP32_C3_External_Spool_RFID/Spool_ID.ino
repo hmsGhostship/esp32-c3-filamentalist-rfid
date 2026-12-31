@@ -12,6 +12,7 @@
 #include "src/includes.h"
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
+#include <time.h>
 
 #define I2C_SDA 4
 #define I2C_SCL 5
@@ -58,6 +59,7 @@ String WIFI_PASS = "";
 String WIFI_HOSTNAME = "k1c-ext.local";
 String PRINTER_HOSTNAME = "";
 String K1C_HOST = "";
+String COMPANION_HOST = "klipper-companion.local:8088";
 String SPOOLMAN_HOST = "";
 String SPOOLMAN_PORT = "";
 bool encrypted = false;
@@ -79,6 +81,166 @@ unsigned long lastAutoPushMs = 0;
 bool lllFilamentChanged = false;
 String lllRxLine = "";
 
+bool extSpoolEnabled = true;
+bool lllPlusEnabled  = true;
+
+bool remoteConfigLoaded = false;
+unsigned long lastCfgRetryMs = 0;
+unsigned long lastQueueFlushMs = 0;
+
+void webLog(const String &msg);
+
+
+String getSpoolmanBaseUrl();
+
+void enqueueOfflineEvent(const String &line) {
+  String existing = "";
+  if (LittleFS.exists("/offline_q.txt")) {
+    File rf = LittleFS.open("/offline_q.txt", "r");
+    if (rf) {
+      int lines = 0;
+      while (rf.available() && lines < 20) {
+        String ln = rf.readStringUntil('\n');
+        ln.trim();
+        if (ln.length() == 0) continue;
+        // Neuere EXT-Statusmeldung ersetzt ältere ungepushte EXT-Meldung
+        if (line.startsWith("EXT|") && ln.startsWith("EXT|")) continue;
+        existing += ln + "\n";
+        lines++;
+      }
+      rf.close();
+    }
+  }
+  existing += line + "\n";
+  File wf = LittleFS.open("/offline_q.txt", "w");
+  if (wf) {
+    wf.print(existing);
+    wf.close();
+  }
+  webLog("[QUEUE] Offline gespeichert: " + line.substring(0, min(48, (int)line.length())));
+}
+
+void flushOfflineQueue() {
+  if (!LittleFS.exists("/offline_q.txt") || WiFi.status() != WL_CONNECTED) return;
+  File rf = LittleFS.open("/offline_q.txt", "r");
+  if (!rf) return;
+  String remaining = "";
+  int sentOk = 0;
+  while (rf.available()) {
+    String ln = rf.readStringUntil('\n');
+    ln.trim();
+    if (ln.length() == 0) continue;
+    bool ok = false;
+    if (ln.startsWith("EXT|") && PRINTER_HOSTNAME.length() > 0) {
+      String pHost = PRINTER_HOSTNAME; pHost.trim();
+      if (!pHost.startsWith("http")) pHost = "http://" + pHost;
+      int portPos = pHost.indexOf(':', 7);
+      if (portPos >= 0) pHost = pHost.substring(0, portPos);
+      WiFiClient cl; HTTPClient http; http.setTimeout(2000);
+      if (http.begin(cl, pHost + ":8088/api/ext_spool")) {
+        http.addHeader("Content-Type", "application/json");
+        int code = http.POST(ln.substring(4));
+        http.end();
+        ok = (code >= 200 && code < 300);
+      }
+    } else if (ln.startsWith("SM_LOC|") && SPOOLMAN_HOST.length() > 0) {
+      int sep2 = ln.indexOf('|', 7);
+      if (sep2 > 7) {
+        String sidStr = ln.substring(7, sep2);
+        String locVal = ln.substring(sep2 + 1);
+        WiFiClient cl3; HTTPClient http3; http3.setTimeout(2000);
+        if (http3.begin(cl3, getSpoolmanBaseUrl() + "/api/v1/spool/" + sidStr)) {
+          http3.addHeader("Content-Type", "application/json");
+          int code = http3.sendRequest("PATCH", "{\"location\":\"" + locVal + "\"}");
+          http3.end();
+          ok = (code >= 200 && code < 300);
+        }
+      }
+    } else {
+      ok = true; // ungültige/nicht anwendbare Zeile verwerfen
+    }
+    if (ok) {
+      sentOk++;
+    } else {
+      remaining += ln + "\n";
+    }
+  }
+  rf.close();
+  if (remaining.length() == 0) {
+    LittleFS.remove("/offline_q.txt");
+  } else {
+    File wf = LittleFS.open("/offline_q.txt", "w");
+    if (wf) { wf.print(remaining); wf.close(); }
+  }
+  if (sentOk > 0) {
+    webLog("[QUEUE] " + String(sentOk) + " gepufferte Event(s) erfolgreich nachgesendet!");
+  }
+}
+
+String extractJsonStringField(const String &src, const String &key, int searchFrom);
+float extractJsonNumberField(const String &src, const String &key, int searchFrom);
+
+
+bool extractJsonBoolField(const String &src, const String &key, bool defVal = true) {
+  int kPos = src.indexOf("\"" + key + "\"");
+  if (kPos < 0) return defVal;
+  int colon = src.indexOf(':', kPos + key.length() + 2);
+  if (colon < 0) return defVal;
+  String tail = src.substring(colon + 1, min((int)src.length(), colon + 12));
+  tail.trim();
+  if (tail.startsWith("false") || tail.startsWith("0")) return false;
+  if (tail.startsWith("true") || tail.startsWith("1")) return true;
+  return defVal;
+}
+
+void applyRemoteConfigJson(const String &json) {
+  if (json.indexOf("\"ok\"") < 0) return;
+  String pHost = extractJsonStringField(json, "printer_host", 0);
+  String kHost = extractJsonStringField(json, "k1c_host", 0);
+  String sHost = extractJsonStringField(json, "spoolman_host", 0);
+  String sPort = extractJsonStringField(json, "spoolman_port", 0);
+  float apMs   = extractJsonNumberField(json, "auto_push_ms", 0);
+
+  if (pHost.length() > 0) PRINTER_HOSTNAME = pHost;
+  if (kHost.length() > 0) K1C_HOST = kHost;
+  SPOOLMAN_HOST = sHost;
+  if (sPort.length() > 0) SPOOLMAN_PORT = sPort;
+  if (apMs >= 0.0f) {
+    long v = (long)apMs;
+    autoPushIntervalMs = (v <= 0) ? 0 : (v < 5000 ? 5000UL : (unsigned long)v);
+  }
+  extSpoolEnabled = extractJsonBoolField(json, "ext_spool_enabled", true);
+  lllPlusEnabled  = extractJsonBoolField(json, "lll_plus_enabled", true);
+}
+
+bool fetchRemoteConfig() {
+  if (WiFi.status() != WL_CONNECTED || COMPANION_HOST.length() == 0) return false;
+  String url = COMPANION_HOST;
+  url.trim();
+  if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://" + url;
+  if (url.indexOf(':', 7) < 0) url += ":8088";
+  url += "/api/esp32/config";
+
+  WiFiClient cl;
+  HTTPClient http;
+  http.setTimeout(2500);
+  if (!http.begin(cl, url)) return false;
+  int code = http.GET();
+  if (code == 200) {
+    String body = http.getString();
+    http.end();
+    applyRemoteConfigJson(body);
+    File cf = LittleFS.open("/remote_cfg.json", "w");
+    if (cf) { cf.print(body); cf.close(); }
+    remoteConfigLoaded = true;
+    webLog("[CFG] Remote-Config geladen: K1C=" + K1C_HOST + " SM=" + SPOOLMAN_HOST + ":" + SPOOLMAN_PORT);
+    return true;
+  }
+  http.end();
+  webLog("[CFG] Companion nicht erreichbar (" + String(code) + ") -> nutze Cache");
+  return false;
+}
+
 void saveConfig() {
   File file = LittleFS.open("/config.ini", "w");
   if (file) {
@@ -86,6 +248,7 @@ void saveConfig() {
                "\r\nWIFI_SSID=" + WIFI_SSID + "\r\nWIFI_PASS=" + WIFI_PASS +
                "\r\nWIFI_HOST=" + WIFI_HOSTNAME + "\r\nPRINTER_HOST=" + PRINTER_HOSTNAME +
                "\r\nK1C_HOST=" + K1C_HOST +
+               "\r\nCOMPANION_HOST=" + COMPANION_HOST +
                "\r\nSPOOLMAN_HOST=" + SPOOLMAN_HOST + "\r\nSPOOLMAN_PORT=" + SPOOLMAN_PORT +
                "\r\nAUTO_PUSH_MS=" + String(autoPushIntervalMs) +
                "\r\nMODE=read\r\n");
@@ -391,6 +554,7 @@ void lookupMaterialInDb(const String &matId) {
 }
 
 bool lllFilamentPresent = false;
+bool lllOutletPresent = false;
 bool lllPrevPresent = false;
 bool lllTagReadDone = false;
 bool pn532Listening = false;
@@ -436,6 +600,10 @@ void pollLllUart() {
           lllFilamentPresent = true;
         } else if (lllLastUartLine == "filament_present=0") {
           lllFilamentPresent = false;
+        } else if (lllLastUartLine == "outlet_present=1") {
+          lllOutletPresent = true;
+        } else if (lllLastUartLine == "outlet_present=0") {
+          lllOutletPresent = false;
         }
       }
       lllUartRxBuf = "";
@@ -561,11 +729,19 @@ int webLogIdx = 0;
 
 void webLog(const String &msg) {
   Serial.println(msg);
-  String line = "[" + String(millis() / 1000) + "s] " + msg;
+  String ts;
+  struct tm ti;
+  if (getLocalTime(&ti, 5)) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] ", ti.tm_hour, ti.tm_min, ti.tm_sec);
+    ts = String(buf);
+  } else {
+    ts = "[" + String(millis() / 1000) + "s] ";
+  }
+  String line = ts + msg;
   webLogBuf[webLogIdx] = line;
   webLogIdx = (webLogIdx + 1) % WEB_LOG_LINES;
 }
-
 
 void setup() {
   pinMode(LED_BUILTIN_C3, OUTPUT);
@@ -634,9 +810,11 @@ void setup() {
     Serial.println();
     if (WiFi.status() == WL_CONNECTED) {
       connectedToHome = true;
+      configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "fritz.box", "pool.ntp.org", "time.nist.gov");
       Serial.print("ESP32 home network IP: ");
       Serial.println(WiFi.localIP());
       Serial.printf("Wi-Fi signal strength (RSSI): %d dBm\n", WiFi.RSSI());
+      fetchRemoteConfig();
     }
   }
 
@@ -654,7 +832,10 @@ void setup() {
     mdnsHost.replace(".local", "");
     MDNS.begin(mdnsHost.c_str());
   }
-
+  webServer.on("/config/reload", HTTP_POST, []() {
+    bool ok = fetchRemoteConfig();
+    webServer.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  });
   webServer.on("/factory_map", HTTP_GET, []() { String res = "ACTIVE=" + String(dispSpoolId) + "\n"; if (LittleFS.exists("/factory_map.txt")) { File f = LittleFS.open("/factory_map.txt", "r"); if (f) { res += f.readString(); f.close(); } } webServer.send(200, "text/plain", res); });
   webServer.on("/mode", HTTP_GET, []() {
     String json = "{\"mode\":\"read\",\"setupMode\":\"read\",\"hwPressed\":false,\"bat\":-1,\"seq\":" + String(readSeq) + ",\"status\":\"" + lastReadStatus + "\",\"data\":\"" + lastReadData + "\"}";
@@ -713,6 +894,7 @@ void setup() {
 
     String json = "{";
     json += "\"present\":" + String(lllFilamentPresent ? "true" : "false") + ",";
+    json += "\"outletPresent\":" + String(lllOutletPresent ? "true" : "false") + ",";
     json += "\"scanActive\":" + String(millis() < lllScanUntilMs ? "true" : "false") + ",";
     json += "\"activeSpoolId\":" + String(extActiveSyncedSid) + ",";
     json += "\"brand\":\"" + b + "\",";
@@ -783,8 +965,7 @@ void setup() {
   });
   ArduinoOTA.onEnd([]() {
     webServer.stop();
-    WiFi.disconnect(true, false);
-    delay(250);
+    delay(200);
     Serial.println("\n[OTA] Update abgeschlossen, Neustart...");
     ESP.restart();
   });
@@ -927,6 +1108,7 @@ bool sendK1cModifyMaterialRaw(const String &host, uint16_t port, const String &j
 }
 
 void syncExternalSpoolToPrinter(int sid) {
+  if (!extSpoolEnabled) return;
   webLog("[K1C-DBG] sync aufgerufen: sid=" + String(sid) + " WiFi=" + String(WiFi.status()) + " Host='" + PRINTER_HOSTNAME + "'");
   if (WiFi.status() != WL_CONNECTED || PRINTER_HOSTNAME.length() == 0) return;
   String pHost = PRINTER_HOSTNAME; pHost.trim();
@@ -939,13 +1121,18 @@ void syncExternalSpoolToPrinter(int sid) {
   if (pIdx > 0) cleanType = cleanType.substring(0, pIdx);
   String col = dispColor; col.replace("#", ""); col.toUpperCase();
 
-  // 1. Bestehender Sync an Port 8088 (bleibt unverändert)
+  // 1. Bestehender Sync an Port 8088 (mit Offline-Queue-Fallback)
+  String body = "{\"spool_id\":" + String(sid) + ",\"brand\":\"" + dispBrand + "\",\"type\":\"" + cleanType + "\",\"color\":\"" + col + "\",\"rem_g\":" + String(dispSpoolRemG > 0 ? dispSpoolRemG : 0, 1) + "}";
+  bool extPostOk = false;
   WiFiClient cl; HTTPClient http; http.setTimeout(2500);
   if (http.begin(cl, pHost + ":8088/api/ext_spool")) {
     http.addHeader("Content-Type", "application/json");
-    String body = "{\"spool_id\":" + String(sid) + ",\"brand\":\"" + dispBrand + "\",\"type\":\"" + cleanType + "\",\"color\":\"" + col + "\",\"rem_g\":" + String(dispSpoolRemG > 0 ? dispSpoolRemG : 0, 1) + "}";
-    http.POST(body);
+    int code = http.POST(body);
     http.end();
+    extPostOk = (code >= 200 && code < 300);
+  }
+  if (!extPostOk) {
+    enqueueOfflineEvent("EXT|" + body);
   }
 
   // 2. Live-Sync an K1C vectorp (Port 8443) für DB + sofortiges Display-Update
@@ -1017,20 +1204,47 @@ void loop() {
       int prevSid = extActiveSyncedSid;
       extLastSeenMs = 0;
       syncExternalSpoolToPrinter(0);
-      if (WiFi.status() == WL_CONNECTED && SPOOLMAN_HOST.length() > 0 && prevSid > 0) {
-        WiFiClient cl3; HTTPClient http3; http3.setTimeout(2500);
-        if (http3.begin(cl3, getSpoolmanBaseUrl() + "/api/v1/spool/" + String(prevSid))) {
-          http3.addHeader("Content-Type", "application/json");
-          http3.sendRequest("PATCH", "{\"location\":\"Regal\"}");
-          http3.end();
+      if (SPOOLMAN_HOST.length() > 0 && prevSid > 0) {
+        bool smPatchOk = false;
+        if (WiFi.status() == WL_CONNECTED) {
+          WiFiClient cl3; HTTPClient http3; http3.setTimeout(2500);
+          if (http3.begin(cl3, getSpoolmanBaseUrl() + "/api/v1/spool/" + String(prevSid))) {
+            http3.addHeader("Content-Type", "application/json");
+            int code = http3.sendRequest("PATCH", "{\"location\":\"Regal\"}");
+            http3.end();
+            smPatchOk = (code >= 200 && code < 300);
+          }
+        }
+        if (!smPatchOk) {
+          enqueueOfflineEvent("SM_LOC|" + String(prevSid) + "|Regal");
         }
       }
     }
     webLog("[LLL] Filament entnommen -> K1C Spule geleert");
+
   }
 
   ArduinoOTA.handle();
   webServer.handleClient();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!remoteConfigLoaded && (millis() - lastCfgRetryMs >= 30000UL)) {
+      lastCfgRetryMs = millis();
+      fetchRemoteConfig();
+    }
+    if (millis() - lastQueueFlushMs >= 15000UL) {
+      lastQueueFlushMs = millis();
+      flushOfflineQueue();
+    }
+  } else {
+    static unsigned long lastWifiHealMs = 0;
+    if (WIFI_SSID != "" && (millis() - lastWifiHealMs >= 60000UL)) {
+      lastWifiHealMs = millis();
+      webLog("[WIFI] Nicht verbunden -> erneuter Connect-Versuch zu " + WIFI_SSID);
+      WiFi.mode(WIFI_AP_STA);
+      WiFi.begin(WIFI_SSID.c_str(), WIFI_PASS.c_str());
+    }
+  }
 
   if (rfidTagActive && WiFi.status() == WL_CONNECTED && (millis() - lastAutoPushMs >= autoPushIntervalMs)) {
     lastAutoPushMs = millis();
@@ -1240,27 +1454,36 @@ void handle404() {
 }
 
 void handleConfig() {
-  String htmStr = AP_SSID + "|-|" + WIFI_SSID + "|-|" + WIFI_HOSTNAME + "|-|" + PRINTER_HOSTNAME + "|-|" + SPOOLMAN_HOST + "|-|" + SPOOLMAN_PORT + "|-|" + K1C_HOST;
+  String htmStr = AP_SSID + "|-|" + WIFI_SSID + "|-|" + WIFI_HOSTNAME + "|-|" + PRINTER_HOSTNAME + "|-|" + SPOOLMAN_HOST + "|-|" + SPOOLMAN_PORT + "|-|" + K1C_HOST + "|-|" + COMPANION_HOST;
   webServer.setContentLength(htmStr.length());
   webServer.send(200, "text/plain", htmStr);
 }
 
 void handleConfigP() {
-  if (webServer.hasArg("ap_ssid") && webServer.hasArg("ap_pass") && webServer.hasArg("wifi_ssid") && webServer.hasArg("wifi_pass") && webServer.hasArg("wifi_host") && webServer.hasArg("printer_host")) {
+  if (webServer.hasArg("ap_ssid") && webServer.hasArg("ap_pass") && webServer.hasArg("wifi_ssid") && webServer.hasArg("wifi_pass") && webServer.hasArg("wifi_host")) {
     AP_SSID = webServer.arg("ap_ssid");
     if (!webServer.arg("ap_pass").equals("********")) AP_PASS = webServer.arg("ap_pass");
     WIFI_SSID = webServer.arg("wifi_ssid");
     if (!webServer.arg("wifi_pass").equals("********")) WIFI_PASS = webServer.arg("wifi_pass");
     WIFI_HOSTNAME = webServer.arg("wifi_host");
-    PRINTER_HOSTNAME = webServer.arg("printer_host");
-    if (webServer.hasArg("k1c_host")) {
-    K1C_HOST = webServer.arg("k1c_host");
-    K1C_HOST.trim();
+    if (webServer.hasArg("companion_host")) {
+      COMPANION_HOST = webServer.arg("companion_host");
+      COMPANION_HOST.trim();
     }
-    if (webServer.hasArg("spoolman_host")) {
+    if (webServer.hasArg("printer_host") && webServer.arg("printer_host").length() > 0) {
+      PRINTER_HOSTNAME = webServer.arg("printer_host");
+    }
+    if (webServer.hasArg("k1c_host") && webServer.arg("k1c_host").length() > 0) {
+      K1C_HOST = webServer.arg("k1c_host");
+      K1C_HOST.trim();
+    }
+    if (webServer.hasArg("spoolman_host") && webServer.arg("spoolman_host").length() > 0) {
       SPOOLMAN_HOST = webServer.arg("spoolman_host");
       SPOOLMAN_HOST.trim();
-    if (webServer.hasArg("spoolman_port")) { SPOOLMAN_PORT = webServer.arg("spoolman_port"); SPOOLMAN_PORT.trim(); }
+    }
+    if (webServer.hasArg("spoolman_port") && webServer.arg("spoolman_port").length() > 0) {
+      SPOOLMAN_PORT = webServer.arg("spoolman_port");
+      SPOOLMAN_PORT.trim();
     }
     saveConfig();
     String htmStr = "OK";
@@ -1281,6 +1504,7 @@ void handleSpoolman() {
   String baseUrl = getSpoolmanBaseUrl();
 
   HTTPClient http;
+
   http.setTimeout(5000);
   if (!http.begin(baseUrl + "/api/v1/spool")) {
     webServer.send(500, "application/json", "{\"error\":\"Invalid Spoolman URL\"}");
@@ -1571,6 +1795,7 @@ void loadConfig() {
       if (instr(iniData, "WIFI_HOST=")) { WIFI_HOSTNAME = split(iniData, "WIFI_HOST=", "\r\n"); WIFI_HOSTNAME.trim(); }
       if (instr(iniData, "PRINTER_HOST=")) { PRINTER_HOSTNAME = split(iniData, "PRINTER_HOST=", "\r\n"); PRINTER_HOSTNAME.trim(); }
       if (instr(iniData, "K1C_HOST=")) { K1C_HOST = split(iniData, "K1C_HOST=", "\r\n"); K1C_HOST.trim(); }
+      if (instr(iniData, "COMPANION_HOST=")) { COMPANION_HOST = split(iniData, "COMPANION_HOST=", "\r\n"); COMPANION_HOST.trim(); }
       if (instr(iniData, "SPOOLMAN_HOST=")) { SPOOLMAN_HOST = split(iniData, "SPOOLMAN_HOST=", "\r\n"); SPOOLMAN_HOST.trim(); }
       if (instr(iniData, "SPOOLMAN_PORT=")) { SPOOLMAN_PORT = split(iniData, "SPOOLMAN_PORT=", "\r\n"); SPOOLMAN_PORT.trim(); }
       if (instr(iniData, "AUTO_PUSH_MS=")) {
@@ -1591,6 +1816,10 @@ void loadConfig() {
     }
   } else {
     saveConfig();
+  }
+  if (LittleFS.exists("/remote_cfg.json")) {
+    File rf = LittleFS.open("/remote_cfg.json", "r");
+    if (rf) { applyRemoteConfigJson(rf.readString()); rf.close(); }
   }
   if (LittleFS.exists("/spool.ini")) {
     File file = LittleFS.open("/spool.ini", "r");
@@ -1639,6 +1868,7 @@ void loadConfig() {
     if (file) { file.print(spoolData); file.close(); }
   }
 }
+
 
 String split(String str, String from, String to) {
   String tmpstr = str; tmpstr.toLowerCase(); from.toLowerCase(); to.toLowerCase();

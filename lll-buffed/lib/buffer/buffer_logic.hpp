@@ -26,11 +26,12 @@ constexpr uint32_t DEFAULT_HOLD_TIMEOUT_MS = 10000;
 constexpr uint8_t DEFAULT_MULTI_PRESS_COUNT = 1;
 constexpr float DEFAULT_SPEED_MM_S = 55.0F;
 constexpr uint32_t DEFAULT_EMPTYING_PUSH_TIMEOUT_MS = 2500;
-constexpr float MIN_FEED_TO_EXTRUDER_DIST_MM = 450.0F;
-constexpr float Y_SPLITTER_RETRACT_DIST_MM = 300.0F;
-constexpr float FULL_RETRACT_DIST_MM = 1000.0F;
-constexpr float SLIP_COMPENSATION_MM = 20.0F;
-constexpr uint32_t RAMP_COMPENSATION_MS = 500;
+constexpr float MIN_FEED_TO_EXTRUDER_DIST_MM = 1000.0F; // Max. Safety-Limit FEED zum Extruder
+constexpr float Y_SPLITTER_RETRACT_DIST_MM = 8.0F;      // Nachlauf hinter Ausgangssensor PA5 (mm)
+constexpr float FULL_RETRACT_DIST_MM = 1500.0F;         // Max. Safety-Limit Auswurf (mm)
+constexpr float SLIP_COMPENSATION_MM = 12.0F;           // Rueckzug hinter PA5 beim Boot-Clear (mm)
+constexpr uint32_t RAMP_COMPENSATION_MS = 0;
+
 
 struct FlashConfig {
   uint32_t magic; float speedMmS; float minFeedDistMm; float ySplitterDistMm;
@@ -119,6 +120,9 @@ private:
   uint32_t emptyingPushTimeoutMs{ DEFAULT_EMPTYING_PUSH_TIMEOUT_MS };
 
   bool filamentPresent{ false };
+  bool outletPresent{ false };
+  bool clearOutletActive{ false };
+  bool outletAtPushStart{ false };
   bool timedOut{ false };
 
   bool autoInsert{ false };
@@ -181,6 +185,7 @@ private:
   Mode lastMode{ Mode::Regular };
   Motor lastMotor{ Motor::Off };
   bool lastFilament{ false };
+  bool lastOutlet{ false };
   bool lastTimedOut{ false };
 
   uint32_t lastTimeoutMs{ 0 };
@@ -197,12 +202,14 @@ public:
     hw.initHardware();
     loadConfigFromFlash();
     filamentPresent = hw.filamentPresent();
+    outletPresent = hw.outletPresent();
     lastFilament = filamentPresent;
+    lastOutlet = outletPresent;
     setMode(Mode::Hold);
-    setMotor(filamentPresent ? Motor::Hold : Motor::Off);
+    setMotor((filamentPresent || outletPresent) ? Motor::Hold : Motor::Off);
     lastMotor = motor;
     hw.setPresenceLed(filamentPresent);
-    hw.setPresenceOutput(filamentPresent);
+    hw.setPresenceOutput(outletPresent);
     updateStatus(true);
 
 #ifdef ENABLE_I2C_PROTOCOL
@@ -219,13 +226,26 @@ public:
 #endif
 
     lastFilament = filamentPresent;
+    lastOutlet = outletPresent;
     filamentPresent = hw.filamentPresent();
+    outletPresent = hw.outletPresent();
+
     if (filamentPresent != lastFilament) {
       hw.setPresenceLed(filamentPresent);
-      hw.setPresenceOutput(filamentPresent);
-      if (filamentPresent && autoInsert) {
+      if (filamentPresent && autoInsert && !outletPresent) {
+        clearOutletActive = false;
+        outletAtPushStart = false;
         setMode(Mode::Continuous);
         setMotor(Motor::Push);
+      }
+    }
+
+    if (outletPresent != lastOutlet) {
+      hw.setPresenceOutput(outletPresent);
+      // Falls beim automatischen Parken PA5 doch berührt wird, sofort stoppen
+      if (outletPresent && mode == Mode::MoveCommand && moveDir == Motor::Push) {
+        setMode(Mode::Hold);
+        setMotor(Motor::Hold);
       }
     }
 
@@ -313,16 +333,25 @@ private:
     return str + offset;
   }
 
-  void handleUartCommand(const char *cmd) {
+   void handleUartCommand(const char *cmd) {
     const char *arg = nullptr;
     if (strcmp(cmd, "push") == 0 || strcmp(cmd, "p") == 0) {
       if (!hw.filamentPresent())
         return;
+      clearOutletActive = false;
       setMode(Mode::Continuous);
       setMotor(Motor::Push);
     } else if (strcmp(cmd, "retract") == 0 || strcmp(cmd, "r") == 0) {
-      if (!hw.filamentPresent())
+      if (!hw.filamentPresent() && !hw.outletPresent())
         return;
+      clearOutletActive = false;
+      setMode(Mode::Continuous);
+      setMotor(Motor::Retract);
+    } else if (strcmp(cmd, "clear_outlet") == 0) {
+      if (!hw.outletPresent())
+        return;
+      clearOutletActive = true;
+      retractLimitMs = calcMoveTimeMs(ySplitterDistMm, speedMmS, slipCompMm, rampCompMs);
       setMode(Mode::Continuous);
       setMotor(Motor::Retract);
     } else if (strcmp(cmd, "hold") == 0 || strcmp(cmd, "h") == 0) {
@@ -767,38 +796,80 @@ private:
   }
 
     void handleContinuous() {
-    if (!hw.filamentPresent()) {
-      if (motor == Motor::Retract) {
-        // Reached input sensor exit -> stop and wait for next manual Forward click
+    const uint32_t now = hw.timeMs();
+    const uint32_t elapsed = now - continuousStart;
+
+    // 1. RUECKWAERTS (Retract oder clear_outlet)
+    if (motor == Motor::Retract) {
+      if (clearOutletActive && !hw.outletPresent()) {
+        clearOutletActive = false;
+        moveDir = Motor::Retract;
+        const float backMm = (slipCompMm > 0.0F ? slipCompMm : 12.0F);
+        const float ms = backMm * 1000.0F / (speedMmS > 0.0F ? speedMmS : DEFAULT_SPEED_MM_S);
+        moveEnd = now + static_cast<uint32_t>(ms);
+        setMode(Mode::MoveCommand);
+        setMotor(Motor::Retract);
+        return;
+      }
+      if (!hw.filamentPresent() && !hw.outletPresent()) {
+        // Vollstaendig ausgeworfen -> Motor sofort abschalten
+        clearOutletActive = false;
         setMode(Mode::Hold);
         setMotor(Motor::Off);
-      } else {
-        setMode(Mode::Emptying);
+        return;
+      }
+      if (elapsed >= retractLimitMs) {
+        clearOutletActive = false;
+        setMode(Mode::Hold);
+        setMotor(Motor::Off);
+        return;
       }
       return;
     }
-  // Check extruder arrival vs. early Y-splitter blockage
-  if (motor == Motor::Push && hw.optical2()) {
-    const uint32_t elapsed = hw.timeMs() - continuousStart;
-    if (elapsed < (minFeedDistMm > 0.0F ? calcMoveTimeMs(minFeedDistMm, speedMmS, slipCompMm, rampCompMs) : 0)) {
-      // Hit obstruction too early (Y-splitter blocked by CFS-C filament) -> auto-retract!
-      continuousStart = hw.timeMs();
-      retractLimitMs = calcMoveTimeMs(ySplitterDistMm, speedMmS, slipCompMm, rampCompMs);
-      setMotor(Motor::Retract);
+
+    // 2. VORWAERTS (Einlegen bis PA5 ODER FEED bis Extruder/optical2)
+    if (!hw.filamentPresent() && !hw.outletPresent()) {
+      setMode(Mode::Emptying);
       return;
     }
-    // Reached extruder after passing Y-splitter -> switch to normal print buffer mode
-    setMode(Mode::Regular);
-    setMotor(Motor::Hold);
-    return;
-  }
-    // Stop retract automatically once filament has cleared the drive gears even if tip rests in switch
-    if (motor == Motor::Retract && (hw.timeMs() - continuousStart >= retractLimitMs)) {
-      setMode(Mode::Hold);
-      setMotor(Motor::Off);
+
+    // Fall A: Filament wurde frisch eingelegt (PA5 war beim Start noch leer) -> exakt bei PA5 + 8mm stoppen!
+    if (!outletAtPushStart) {
+      if (hw.outletPresent()) {
+        moveDir = Motor::Push;
+        const float overMm = (ySplitterDistMm > 0.0F ? ySplitterDistMm : 8.0F);
+        const float ms = overMm * 1000.0F / (speedMmS > 0.0F ? speedMmS : DEFAULT_SPEED_MM_S);
+        moveEnd = now + static_cast<uint32_t>(ms);
+        setMode(Mode::MoveCommand);
+        setMotor(Motor::Push);
+        return;
+      }
+      //Hartes Sicherheitslimit 250mm, falls PA5 nicht ausloest (kein Endlos-Lauf!)
+      if (elapsed >= calcMoveTimeMs(250.0F, speedMmS, slipCompMm, rampCompMs)) {
+        setMode(Mode::Hold);
+        setMotor(Motor::Hold);
+        return;
+      }
       return;
     }
-    if (timeoutMs > 0 && hw.timeMs() - continuousStart >= timeoutMs) {
+
+    // Fall B: FEED gedrueckt (PA5 war schon belegt) -> bis zum Extruder (optical2) schieben und dort stoppen!
+    if (hw.optical2()) {
+      if (elapsed < calcMoveTimeMs(120.0F, speedMmS, slipCompMm, rampCompMs)) {
+        // Zu frueh blockiert (z.B. Y-Splitter belegt) -> sofort stoppen statt endlos weiterzudruecken
+        setMode(Mode::Hold);
+        setMotor(Motor::Hold);
+        return;
+      }
+      // Extruder erreicht -> in normalen Druck-Pufferbetrieb wechseln
+      setMode(Mode::Regular);
+      setMotor(Motor::Hold);
+      return;
+    }
+
+    // Hartes Streckenlimit (minFeedDistMm = 450mm) -> niemals endlos schieben!
+    const uint32_t maxFeedMs = calcMoveTimeMs(minFeedDistMm > 0.0F ? minFeedDistMm : 450.0F, speedMmS, slipCompMm, rampCompMs);
+    if (elapsed >= maxFeedMs) {
       setMode(Mode::Hold);
       setMotor(Motor::Hold);
     }
@@ -818,6 +889,9 @@ private:
 #ifdef ENABLE_UART_PROTOCOL
     if (filamentPresent != lastFilament || force) {
       hw.writeLineF("filament_present=%d", filamentPresent ? 1 : 0);
+    }
+    if (outletPresent != lastOutlet || force) {
+      hw.writeLineF("outlet_present=%d", outletPresent ? 1 : 0);
     }
     if (mode != lastMode || force) {
       auto modeStr = "";
@@ -965,6 +1039,7 @@ private:
     switch (m) {
     case Mode::Continuous:
       continuousStart = now;
+      outletAtPushStart = hw.outletPresent();
       break;
     case Mode::Emptying:
       emptyingStart = now;
