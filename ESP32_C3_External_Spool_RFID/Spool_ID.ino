@@ -117,7 +117,7 @@ void enqueueOfflineEvent(const String &line) {
     wf.print(existing);
     wf.close();
   }
-  webLog("[QUEUE] Offline gespeichert: " + line.substring(0, min(48, (int)line.length())));
+  webLog("[QUEUE] Saved offline: " + line.substring(0, min(48, (int)line.length())));
 }
 
 void flushOfflineQueue() {
@@ -173,7 +173,7 @@ void flushOfflineQueue() {
     if (wf) { wf.print(remaining); wf.close(); }
   }
   if (sentOk > 0) {
-    webLog("[QUEUE] " + String(sentOk) + " gepufferte Event(s) erfolgreich nachgesendet!");
+    webLog("[QUEUE] " + String(sentOk) + " queued event(s) resent successfully!");
   }
 }
 
@@ -233,11 +233,11 @@ bool fetchRemoteConfig() {
     File cf = LittleFS.open("/remote_cfg.json", "w");
     if (cf) { cf.print(body); cf.close(); }
     remoteConfigLoaded = true;
-    webLog("[CFG] Remote-Config geladen: K1C=" + K1C_HOST + " SM=" + SPOOLMAN_HOST + ":" + SPOOLMAN_PORT);
+    webLog("[CFG] Remote config loaded: K1C=" + K1C_HOST + " SM=" + SPOOLMAN_HOST + ":" + SPOOLMAN_PORT);
     return true;
   }
   http.end();
-  webLog("[CFG] Companion nicht erreichbar (" + String(code) + ") -> nutze Cache");
+  webLog("[CFG] Companion unreachable (" + String(code) + ") -> using cache");
   return false;
 }
 
@@ -557,6 +557,7 @@ bool lllFilamentPresent = false;
 bool lllOutletPresent = false;
 bool lllPrevPresent = false;
 bool lllPrevOutlet = false;
+bool lllRefScanActive = false;
 bool lllTagReadDone = false;
 bool pn532Listening = false;
 unsigned long lllScanUntilMs = 0;
@@ -605,6 +606,10 @@ void pollLllUart() {
           lllOutletPresent = true;
         } else if (lllLastUartLine == "outlet_present=0") {
           lllOutletPresent = false;
+        } else if (lllLastUartLine == "ref_scan=1") {
+          lllRefScanActive = true;
+        } else if (lllLastUartLine == "ref_scan=0") {
+          lllRefScanActive = false;
         }
       }
       lllUartRxBuf = "";
@@ -633,7 +638,7 @@ bool stm32WaitAck(unsigned long timeoutMs = 1000) {
 bool flashStm32FromLittleFs(const char *path, String &statusOut) {
   File f = LittleFS.open(path, "r");
   if (!f || f.size() == 0) {
-    statusOut = "Fehler: firmware.bin leer";
+    statusOut = "Error: firmware.bin empty";
     return false;
   }
 
@@ -649,7 +654,7 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
 
   if (codeLen > (0x0800F800UL - 0x08003000UL)) {
     f.close();
-    statusOut = "Fehler: Datei zu groß (" + String(codeLen) + " B)";
+    statusOut = "Error: File too large (" + String(codeLen) + " B)";
     return false;
   }
 
@@ -668,7 +673,7 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
   }
   if (!synced) {
     f.close();
-    statusOut = "Fehler: Kein ACK vom PB10/PB11-Bootloader";
+    statusOut = "Error: No ACK from PB10/PB11 bootloader";
     return false;
   }
 
@@ -677,7 +682,7 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
   Serial1.flush();
   if (!stm32WaitAck(8000)) {
     f.close();
-    statusOut = "Fehler: Erase fehlgeschlagen";
+    statusOut = "Error: Erase failed";
     return false;
   }
 
@@ -707,7 +712,7 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
 
     if (!stm32WaitAck(1000)) {
       f.close();
-      statusOut = "Fehler: Write bei 0x" + String(addr, HEX);
+      statusOut = "Error: Write at 0x" + String(addr, HEX);
       return false;
     }
     addr += len;
@@ -720,7 +725,7 @@ bool flashStm32FromLittleFs(const char *path, String &statusOut) {
   Serial1.flush();
   stm32WaitAck(500);
 
-  statusOut = "OK: " + String(codeLen) + " Bytes über PB10/PB11 geflasht!";
+  statusOut = "OK: " + String(codeLen) + " bytes flashed via PB10/PB11!";
   return true;
 }
 
@@ -912,6 +917,11 @@ void setup() {
     }
     String cmd = webServer.arg("cmd");
     cmd.trim();
+    if (cmd == "ref_scan") {
+      lllRefScanActive = true;
+      lllTagReadDone = false;
+      lllScanUntilMs = millis() + 30000UL;
+    }
     String resp = sendLllUartCommand(cmd, 300);
     webServer.send(200, "text/plain", resp.length() > 0 ? resp : "OK");
   });
@@ -962,16 +972,16 @@ void setup() {
     Wire.write(pdFrame, sizeof(pdFrame));
     Wire.endTransmission();
     delay(50);
-    Serial.println("[OTA] Starte WLAN-Firmware-Update (PN532 PowerDown)...");
+    Serial.println("[OTA] Starting Wi-Fi firmware update (PN532 PowerDown)...");
   });
   ArduinoOTA.onEnd([]() {
     webServer.stop();
     delay(200);
-    Serial.println("\n[OTA] Update abgeschlossen, Neustart...");
+    Serial.println("\n[OTA] Update complete, rebooting...");
     ESP.restart();
   });
   ArduinoOTA.onError([](ota_error_t error) {
-    Serial.printf("[OTA] Fehler[%u]\n", error);
+    Serial.printf("[OTA] Error[%u]\n", error);
   });
   ArduinoOTA.begin();
   webServer.on("/log.txt", HTTP_GET, []() {
@@ -990,8 +1000,8 @@ void setup() {
     String page = F("<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ESP32-C3 Live Log</title>"
       "<style>body{background:#111;color:#81D4FA;font-family:monospace;padding:12px;margin:0}button{background:#37474F;color:#fff;border:0;padding:6px 12px;border-radius:4px;cursor:pointer;margin-right:6px}"
       "pre{background:#000;border:1px solid #333;padding:10px;border-radius:6px;height:80vh;overflow-y:auto;white-space:pre-wrap;word-break:break-word}</style></head><body>"
-      "<div style='margin-bottom:8px'><b>ESP32-C3 Live-Konsole</b> &nbsp; <button onclick=\"fetch('/log/clear',{method:'POST'}).then(load)\">Clear</button><button onclick=\"location.href='/'\">Home</button></div>"
-      "<pre id='p'>Lade...</pre><script>async function load(){const r=await fetch('/log.txt');const t=await r.text();const p=document.getElementById('p');const atEnd=p.scrollTop+p.clientHeight>=p.scrollHeight-20;p.textContent=t||'(keine Eintraege)';if(atEnd)p.scrollTop=p.scrollHeight;}load();setInterval(load,1000);</script></body></html>");
+      "<div style='margin-bottom:8px'><b>ESP32-C3 Live Console</b> &nbsp; <button onclick=\"fetch('/log/clear',{method:'POST'}).then(load)\">Clear</button><button onclick=\"location.href='/'\">Home</button></div>"
+      "<pre id='p'>Loading...</pre><script>async function load(){const r=await fetch('/log.txt');const t=await r.text();const p=document.getElementById('p');const atEnd=p.scrollTop+p.clientHeight>=p.scrollHeight-20;p.textContent=t||'(no entries)';if(atEnd)p.scrollTop=p.scrollHeight;}load();setInterval(load,1000);</script></body></html>");
     webServer.send(200, "text/html; charset=utf-8", page);
   });
   webServer.begin();
@@ -1057,7 +1067,7 @@ bool sendK1cModifyMaterialRaw(const String &host, uint16_t port, const String &j
   WiFiClient ws;
   ws.setTimeout(2000);
   if (!ws.connect(host.c_str(), port)) {
-    webLog("[K1C-WS] TCP-Connect fehlgeschlagen: " + host + ":" + String(port));
+    webLog("[K1C-WS] TCP connect failed: " + host + ":" + String(port));
     return false;
   }
 
@@ -1081,7 +1091,7 @@ bool sendK1cModifyMaterialRaw(const String &host, uint16_t port, const String &j
 
   if (resp.indexOf("101") < 0) {
     String firstLine = resp.substring(0, resp.indexOf('\r'));
-    webLog("[K1C-WS] Handshake fehlgeschlagen: " + firstLine);
+    webLog("[K1C-WS] Handshake failed: " + firstLine);
     ws.stop();
     return false;
   }
@@ -1104,13 +1114,13 @@ bool sendK1cModifyMaterialRaw(const String &host, uint16_t port, const String &j
 
   String rx = readWsReplySnippet(ws, 450);
   ws.stop();
-  webLog("[K1C-WS] modifyMaterial gesendet (" + String(len) + " B) | RX=" + rx);
+  webLog("[K1C-WS] modifyMaterial sent (" + String(len) + " B) | RX=" + rx);
   return !rx.startsWith("CLOSE:");
 }
 
 void syncExternalSpoolToPrinter(int sid) {
   if (!extSpoolEnabled) return;
-  webLog("[K1C-DBG] sync aufgerufen: sid=" + String(sid) + " WiFi=" + String(WiFi.status()) + " Host='" + PRINTER_HOSTNAME + "'");
+  webLog("[K1C-DBG] sync called: sid=" + String(sid) + " WiFi=" + String(WiFi.status()) + " Host='" + PRINTER_HOSTNAME + "'");
   if (WiFi.status() != WL_CONNECTED || PRINTER_HOSTNAME.length() == 0) return;
   String pHost = PRINTER_HOSTNAME; pHost.trim();
   if (!pHost.startsWith("http")) pHost = "http://" + pHost;
@@ -1171,7 +1181,7 @@ void syncExternalSpoolToPrinter(int sid) {
     serializeJson(doc, k1cWsPending);
     sendK1cModifyMaterialRaw(k1cHostOnly, 8443, k1cWsPending);
   } else {
-    webLog("[K1C-WS] K1C_HOST ist leer - Live-Sync übersprungen");
+    webLog("[K1C-WS] K1C_HOST is empty - live sync skipped");
   }
   k1cWsSent = true;
 
@@ -1186,14 +1196,57 @@ void loop() {
     k1cWs.loop();
   }
 
-    bool anyPresent = (lllFilamentPresent || lllOutletPresent);
+  static bool initialStateSynced = false;
+  bool anyPresent = (lllFilamentPresent || lllOutletPresent);
+  if (!initialStateSynced) {
+    initialStateSynced = true;
+    lllPrevPresent = anyPresent;
+    lllPrevOutlet = lllOutletPresent;
+    if (anyPresent) {
+      setStatusRgb(0, 35, 60);
+      webLog("[BOOT] Spool already inserted - reference scan");
+    }
+  }
   if (anyPresent && !lllPrevPresent) {
     lllPrevPresent = true;
     lllTagReadDone = false;
     pn532Listening = false;
     lllScanUntilMs = millis() + 30000UL;
     setStatusRgb(0, 35, 60);
-    webLog("[LLL-TRIG] Filament EINGELEGT -> Scan aktiv 30s (PN532=" + String(hasPn532 ? 1 : 0) + ")"); Serial.flush();
+    webLog("[LLL-TRIG] Filament INSERTED ([SW1-LLL-IN]) -> checking [SW3-DXC-EXT] for reference scan...");
+
+        bool k1cOnline = false;
+    bool dxcBusy = true; // Fail-Safe: im Zweifel NICHT fahren
+    String kHost = K1C_HOST; kHost.trim();
+    kHost.replace("http://", ""); kHost.replace("https://", "");
+    int cPos = kHost.indexOf(':'); if (cPos >= 0) kHost = kHost.substring(0, cPos);
+    if (WiFi.status() == WL_CONNECTED && kHost.length() > 0) {
+      WiFiClient cl; HTTPClient http; http.setTimeout(1500);
+      if (http.begin(cl, "http://" + kHost + ":7125/printer/objects/query?filament_switch_sensor%20filament_sensor")) {
+        int code = http.GET();
+        if (code == 200) {
+          String b = http.getString();
+          if (b.indexOf("\"filament_detected\":false") >= 0 || b.indexOf("\"filament_detected\": false") >= 0) {
+            k1cOnline = true;
+            dxcBusy = false;
+          } else if (b.indexOf("\"filament_detected\":true") >= 0 || b.indexOf("\"filament_detected\": true") >= 0) {
+            k1cOnline = true;
+            dxcBusy = true;
+          }
+        }
+        http.end();
+      }
+    }
+
+    if (k1cOnline && !dxcBusy) {
+      lllRefScanActive = true;
+      sendLllUartCommand("ref_scan", 150);
+      webLog("[LLL-REF] K1C online & [SW3-DXC-EXT] clear -> Reference scan (ref_scan) started!");
+    } else if (!k1cOnline) {
+      webLog("[LLL-REF] K1C offline/unreachable -> Reference scan blocked!");
+    } else {
+      webLog("[LLL-REF] [SW3-DXC-EXT]/CFS busy -> Reference scan blocked!");
+    }
   } else if (!anyPresent && lllPrevPresent) {
     lllPrevPresent = false;
     lllPrevOutlet = false;
@@ -1223,17 +1276,39 @@ void loop() {
         }
       }
     }
-    webLog("[LLL] Filament komplett entnommen -> K1C Spule geleert");
+    webLog("[LLL] Filament completely removed -> K1C spool cleared");
   }
 
   if (lllOutletPresent && !lllPrevOutlet) {
     lllPrevOutlet = true;
     if (!lllTagReadDone) {
       lllScanUntilMs = millis() + 30000UL;
-      webLog("[LLL-TRIG] Ausgang (PA5) erreicht -> RFID-Scan um 30s verlaengert");
+      webLog("[LLL-TRIG] Outlet ([SW2-LLL-OUT / PA5]) reached -> RFID scan extended by 30s");
     }
   } else if (!lllOutletPresent) {
     lllPrevOutlet = false;
+  }
+
+  static unsigned long lastRefDxcCheckMs = 0;
+  if (lllRefScanActive && WiFi.status() == WL_CONNECTED && (millis() - lastRefDxcCheckMs >= 300)) {
+    lastRefDxcCheckMs = millis();
+    String kHost = K1C_HOST; kHost.trim();
+    kHost.replace("http://", ""); kHost.replace("https://", "");
+    int cPos = kHost.indexOf(':'); if (cPos >= 0) kHost = kHost.substring(0, cPos);
+    if (kHost.length() > 0) {
+      WiFiClient cl; HTTPClient http; http.setTimeout(600);
+      if (http.begin(cl, "http://" + kHost + ":7125/printer/objects/query?filament_switch_sensor%20filament_sensor")) {
+        if (http.GET() == 200) {
+          String b = http.getString();
+          if (b.indexOf("\"filament_detected\":true") >= 0 || b.indexOf("\"filament_detected\": true") >= 0) {
+            lllRefScanActive = false;
+            sendLllUartCommand("rfid_ok", 150);
+            webLog("[LLL-REF] [SW3-DXC-EXT] triggered -> rfid_ok sent");
+          }
+        }
+        http.end();
+      }
+    }
   }
 
   ArduinoOTA.handle();
@@ -1252,7 +1327,7 @@ void loop() {
     static unsigned long lastWifiHealMs = 0;
     if (WIFI_SSID != "" && (millis() - lastWifiHealMs >= 60000UL)) {
       lastWifiHealMs = millis();
-      webLog("[WIFI] Nicht verbunden -> erneuter Connect-Versuch zu " + WIFI_SSID);
+      webLog("[WIFI] Not connected -> retrying connection to " + WIFI_SSID);
       WiFi.mode(WIFI_AP_STA);
       WiFi.begin(WIFI_SSID.c_str(), WIFI_PASS.c_str());
     }
@@ -1262,7 +1337,7 @@ void loop() {
     lastAutoPushMs = millis();
     extActiveSyncedSid = -999; // erzwingt einmaligen Re-Push an :8443
     syncExternalSpoolToPrinter(activeRfidSid);
-    webLog("[LCD-GUARD] Re-Push fuer RFID sid=" + String(activeRfidSid));
+    webLog("[LCD-GUARD] Re-push for RFID sid=" + String(activeRfidSid));
   }
 
   // =========================================================================
@@ -1296,10 +1371,10 @@ void loop() {
     uidHex += String(uid[i], HEX);
   }
   uidHex.toUpperCase();
-  webLog("[NFC-RAW] Karte erkannt: UID=" + uidHex + " (Len=" + String(uidLength) + ")");
+  webLog("[NFC-RAW] Card detected: UID=" + uidHex + " (Len=" + String(uidLength) + ")");
 
   if (uidLength != 4) {
-    webLog("[NFC] Kein 4-Byte Mifare Classic Tag (evtl. NTAG)");
+    webLog("[NFC] Not a 4-byte Mifare Classic tag (possibly NTAG)");
     lastTagTime = millis();
     return;
   }
@@ -1313,7 +1388,7 @@ void loop() {
     if (attempt > 0) {
       nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength);
     }
-    webLog("[NFC-DBG] Starte Auth Block 7..."); if (nfc.mifareclassic_AuthenticateBlock(uid, uidLength, 7, 0, key)) {
+    webLog("[NFC-DBG] Starting auth block 7..."); if (nfc.mifareclassic_AuthenticateBlock(uid, uidLength, 7, 0, key)) {
       authOk = true;
       encrypted = false;
     } else {
@@ -1332,7 +1407,7 @@ void loop() {
       return; // Briefly wait while approaching until the tag is steady on the antenna
     }
     authFailStreak = 0;
-    webLog("[NFC] Tag erkannt (UID), aber Auth fehlgeschlagen (kein Creality-Tag?)");
+    webLog("[NFC] Tag detected (UID), but auth failed (not a Creality tag?)");
     if (!false) {
       lastReadData = "";
       lastReadStatus = "AUTH_FAIL";
@@ -1409,8 +1484,14 @@ void loop() {
       spoolData = tagStr;
       dispMsg = "Read OK (" + matId + ")";
       extLastSeenMs = millis();
-      lllTagReadDone = true;
-      webLog("[NFC] Tag gelesen: MatID=" + matId + " | " + dispBrand + " " + dispType + " #" + dispColor + " (SM:" + String(dispSpoolId) + ")");
+            lllTagReadDone = true;
+      if (lllRefScanActive) {
+        lllRefScanActive = false;
+        sendLllUartCommand("rfid_ok", 150);
+      webLog("[LLL-REF] RFID detected -> rfid_ok sent (retracting behind [SW2-LLL-OUT / PA5])");
+      }
+      
+      webLog("[NFC] Tag read: MatID=" + matId + " | " + dispBrand + " " + dispType + " #" + dispColor + " (SM:" + String(dispSpoolId) + ")");
 
       long rgbVal = strtol(lastTagColor.c_str(), NULL, 16);
       setStatusRgb(((rgbVal >> 16) & 0xFF) / 4, ((rgbVal >> 8) & 0xFF) / 4, (rgbVal & 0xFF) / 4);
@@ -1424,7 +1505,7 @@ void loop() {
       }
     } else {
       dispMsg = "Read FAILED!";
-      webLog("[NFC] Block-Lesen fehlgeschlagen (Read FAILED)");
+      webLog("[NFC] Block read failed (Read FAILED)");
     }
   }
 

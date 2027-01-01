@@ -123,6 +123,7 @@ private:
   bool outletPresent{ false };
   bool clearOutletActive{ false };
   bool outletAtPushStart{ false };
+  bool refScanActive{ false };
   bool timedOut{ false };
 
   bool autoInsert{ false };
@@ -232,7 +233,7 @@ public:
 
     if (filamentPresent != lastFilament) {
       hw.setPresenceLed(filamentPresent);
-      if (filamentPresent && autoInsert && !outletPresent) {
+      if (filamentPresent && autoInsert && !outletPresent && !refScanActive) {
         clearOutletActive = false;
         outletAtPushStart = false;
         setMode(Mode::Continuous);
@@ -347,11 +348,28 @@ private:
       clearOutletActive = false;
       setMode(Mode::Continuous);
       setMotor(Motor::Retract);
-    } else if (strcmp(cmd, "clear_outlet") == 0) {
+        } else if (strcmp(cmd, "clear_outlet") == 0) {
       if (!hw.outletPresent())
         return;
+      refScanActive = false;
       clearOutletActive = true;
-      retractLimitMs = calcMoveTimeMs(ySplitterDistMm, speedMmS, slipCompMm, rampCompMs);
+      retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
+      setMode(Mode::Continuous);
+      setMotor(Motor::Retract);
+    } else if (strcmp(cmd, "ref_scan") == 0) {
+      if (!hw.filamentPresent() && !hw.outletPresent())
+        return;
+      clearOutletActive = false;
+      refScanActive = true;
+      setMode(Mode::Continuous);
+      outletAtPushStart = true; // Darf ueber PA5 hinaus Richtung Extruder fahren
+      setMotor(Motor::Push);
+    } else if (strcmp(cmd, "rfid_ok") == 0) {
+      if (!refScanActive)
+        return;
+      refScanActive = false;
+      clearOutletActive = true;
+      retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
       setMode(Mode::Continuous);
       setMotor(Motor::Retract);
     } else if (strcmp(cmd, "hold") == 0 || strcmp(cmd, "h") == 0) {
@@ -803,14 +821,11 @@ private:
     if (motor == Motor::Retract) {
       if (clearOutletActive && !hw.outletPresent()) {
         clearOutletActive = false;
-        moveDir = Motor::Retract;
-        const float backMm = (slipCompMm > 0.0F ? slipCompMm : 12.0F);
-        const float ms = backMm * 1000.0F / (speedMmS > 0.0F ? speedMmS : DEFAULT_SPEED_MM_S);
-        moveEnd = now + static_cast<uint32_t>(ms);
-        setMode(Mode::MoveCommand);
-        setMotor(Motor::Retract);
+        setMode(Mode::Hold);
+        setMotor(hw.filamentPresent() ? Motor::Hold : Motor::Off);
         return;
       }
+
       if (!hw.filamentPresent() && !hw.outletPresent()) {
         // Vollstaendig ausgeworfen -> Motor sofort abschalten
         clearOutletActive = false;
@@ -853,25 +868,36 @@ private:
       return;
     }
 
-    // Fall B: FEED gedrueckt (PA5 war schon belegt) -> bis zum Extruder (optical2) schieben und dort stoppen!
-    if (hw.optical2()) {
+    // Fall B: FEED -> bis zum Extruder (optical2) schieben (bei ref_scan stoppen nur RFID, DXC-Sensor oder optical3!)
+    if (!refScanActive && hw.optical2()) {
       if (elapsed < calcMoveTimeMs(120.0F, speedMmS, slipCompMm, rampCompMs)) {
-        // Zu frueh blockiert (z.B. Y-Splitter belegt) -> sofort stoppen statt endlos weiterzudruecken
         setMode(Mode::Hold);
         setMotor(Motor::Hold);
         return;
       }
-      // Extruder erreicht -> in normalen Druck-Pufferbetrieb wechseln
       setMode(Mode::Regular);
       setMotor(Motor::Hold);
       return;
     }
+    if (refScanActive && hw.optical3()) {
+      refScanActive = false;
+      clearOutletActive = true;
+      retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
+      setMotor(Motor::Retract);
+      return;
+    }
 
-    // Hartes Streckenlimit (minFeedDistMm = 450mm) -> niemals endlos schieben!
-    const uint32_t maxFeedMs = calcMoveTimeMs(minFeedDistMm > 0.0F ? minFeedDistMm : 450.0F, speedMmS, slipCompMm, rampCompMs);
+    const uint32_t maxFeedMs = calcMoveTimeMs(minFeedDistMm > 0.0F ? minFeedDistMm : 1000.0F, speedMmS, slipCompMm, rampCompMs);
     if (elapsed >= maxFeedMs) {
-      setMode(Mode::Hold);
-      setMotor(Motor::Hold);
+      if (refScanActive) {
+        refScanActive = false;
+        clearOutletActive = true;
+        retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
+        setMotor(Motor::Retract);
+      } else {
+        setMode(Mode::Hold);
+        setMotor(Motor::Hold);
+      }
     }
   }
 
@@ -891,7 +917,7 @@ private:
       hw.writeLineF("filament_present=%d", filamentPresent ? 1 : 0);
     }
     if (outletPresent != lastOutlet || force) {
-      hw.writeLineF("outlet_present=%d", outletPresent ? 1 : 0);
+      hw.writeLineF("ref_scan=%d", refScanActive ? 1 : 0);
     }
     if (mode != lastMode || force) {
       auto modeStr = "";
