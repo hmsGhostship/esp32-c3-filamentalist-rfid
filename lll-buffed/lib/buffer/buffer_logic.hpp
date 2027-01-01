@@ -356,6 +356,14 @@ private:
       retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
       setMode(Mode::Continuous);
       setMotor(Motor::Retract);
+    } else if (strcmp(cmd, "feed_ext") == 0) {
+      if (!hw.filamentPresent() && !hw.outletPresent())
+        return;
+      clearOutletActive = false;
+      refScanActive = false;
+      setMode(Mode::Continuous);
+      outletAtPushStart = true;
+      setMotor(Motor::Push);
     } else if (strcmp(cmd, "ref_scan") == 0) {
       if (!hw.filamentPresent() && !hw.outletPresent())
         return;
@@ -634,7 +642,9 @@ private:
       return;
     }
     if (dur <= shortPressMs) {
-      if (hw.filamentPresent()) {
+      if (hw.filamentPresent() || hw.outletPresent()) {
+        clearOutletActive = (dir == Motor::Retract && hw.outletPresent());
+        refScanActive = false;
         retractLimitMs = calcMoveTimeMs(fullRetractDistMm, speedMmS, slipCompMm, rampCompMs);
         setMode(Mode::Continuous);
         setMotor(dir);
